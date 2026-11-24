@@ -1,43 +1,66 @@
-English | [简体中文](README.zh-CN.md)
+<div align="center">
 
-# UniDERP v2
+# UniDERP
 
-UniDERP shares self-hosted Tailscale DERP relays across independent tailnets. One controller manages platform accounts, read-only device identities, relay resources and sharing grants. Each relay runs a patched `derper` that admits device keys from its own bounded policy cache and schedules traffic by tailnet. Clients use the standard DERP protocol and a manually configured DERP map.
+**Share self-hosted Tailscale DERP relays across independent tailnets — with a Web console, per-tailnet bandwidth fairness, and zero client modifications.**
 
-The controller also runs a local relay, subject to the same registration and authorization rules as members. Members hold their node identity, policy and independent local administrator account; Tailnet OAuth credentials and shared resource accounts stay on the controller. Tailscale continues to manage peer identity, network policy and WireGuard encryption.
+[![Release](https://img.shields.io/github/v/release/lsy223622/UniDERP?label=release)](https://github.com/lsy223622/UniDERP/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/lsy223622/UniDERP/ci.yml?branch=main&label=CI)](https://github.com/lsy223622/UniDERP/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/badge/Go-1.27.3-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Docker](https://img.shields.io/badge/Docker-linux%2Famd64-2496ED?logo=docker&logoColor=white)](Dockerfile)
+[![License: GPL v3](https://img.shields.io/github/license/lsy223622/UniDERP)](LICENSE)
 
-This release targets Linux/amd64. The Compose examples use `ghcr.io/lsy223622/uniderp:latest` to follow the latest stable release; prereleases do not update `latest`. Windows binaries are build-tested, but this release does not provide a Windows download package or an ARM64 image.
+**English** · [简体中文](README.zh-CN.md)
 
-Isolated acceptance with published candidate images has exercised first-administrator Web setup, two independent real Tailnets with read-only OAuth and stock Tailscale applications, controller/member enrollment, confirmation-time admission, external/manual-certificate TLS forwarding, online revocation, scoped console workflows and actual DERP map clipboard/download contents. Complete stopped backups were restored with matching database, keys, node policy and certificates, then checked with fresh OAuth reads and stock relay connections. Real Let's Encrypt issuance and published-image cache reuse across restart were verified; renewal behavior was checked with controlled upstream tests rather than a near-expiry production renewal.
+[Features](#features) · [Architecture](#architecture) · [Quick Start](#quick-start) · [TLS & Proxy](#tls--reverse-proxy) · [Operations](#operations--cli) · [Build](#building-from-source)
 
-Four ordinary clients transferred actual data over a forced WAN DERP path. With an 8 Mbps payload budget and 8:2 owner/shared weights, each RX/TX direction measured about 8 Mbps for shared traffic alone, 6.4/1.6 Mbps under contention, and 8 Mbps for shared traffic after the owner endpoints stopped. Application bytes were measured separately and had lower, variable throughput. These isolated observations do not establish a long-term WAN throughput or availability guarantee.
+</div>
 
-```sh
-docker pull ghcr.io/lsy223622/uniderp:latest
-docker run --rm --entrypoint /usr/local/bin/uniderp \
-  ghcr.io/lsy223622/uniderp:latest version
+---
+
+Tailscale's built-in `derper` verification only checks devices inside a single tailnet. If you run your own DERP servers and want to share them with friends or across separate tailnets — without giving up server ownership, merging networks, or patching Tailscale clients — UniDERP bridges that gap.
+
+A single **Controller** syncs device public keys via read-only Tailscale OAuth, manages sharing approvals, and pushes bounded admission & QoS policies over HTTPS to **Member relays** (plus an optional built-in relay on the controller host). Each relay enforces policies locally through a patched `derper`.
+
+## Features
+
+- **Stock Tailscale Clients** — Works with official Tailscale apps over the standard DERP protocol and custom DERP maps. WireGuard encryption and Tailnet ACLs stay completely in Tailscale's hands.
+- **3-Step Cross-Tailnet Sharing** — Your own tailnets connect to your own relays right away. Sharing with another user follows a clear *Request → Provider Approve → Applicant Confirm* handshake.
+- **Read-Only OAuth Device Sync** — Uses a dedicated `devices:core:read` OAuth client encrypted at rest on the controller (`controller.key`). Relay hosts never need to join any tailnet.
+- **Fair Per-Tailnet Bandwidth (QoS)** — Independent RX and TX payload schedulers with a `100 Mbps` default budget and `8:2` owner/shared split, idle bandwidth borrowing, per-tailnet weights, and local node ceilings.
+- **Bounded Offline Access & Instant Revocation** — Permissions enforce absolute expiration deadlines across outages and restarts, and online revocations immediately close active DERP connections once `derper` applies the update.
+- **Built-in Web Console** — Bilingual UI (**English** / **简体中文** with auto-detection and in-place switching), System/Light/Dark themes, scoped RBAC (*Controller Admin*, *Node Provider*, *Member*, *Local Node Admin*), live rates, and DERP/STUN endpoint probes.
+- **Browser-Local Policy Merger** — Paste your full Tailscale JSON/HuJSON policy to merge UniDERP regions directly in browser memory — keeping comments, ACLs, and `null` exclusions intact while resolving `900–999` region ID collisions.
+- **Flexible Deployment Modes** — Run as **Standalone**, **Controller**, or **Member node**, and switch roles safely from the Web UI.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    TS["Tailscale API\n(Read-Only OAuth)"] -->|Sync device keys| CTRL
+    ADMIN["Web / Admin\n(:3378 /manage/)"] --> CTRL["UniDERP Controller\n(SQLite + Encrypted Secrets)"]
+    CTRL -->|HTTPS Control Stream\n/cluster/v1/| NODE["Member / Built-in Node\n(Policy Cache + Watermark)"]
+    NODE -->|Protected Local IPC| DERP["Patched derper\n(:3377 DERP / :3478 STUN)"]
+    CLIENTS["Stock Tailscale Clients"] <-->|DERP + STUN| DERP
 ```
 
-Use the published image digest for immutable deployments. Source and CI are at [lsy223622/UniDERP](https://github.com/lsy223622/UniDERP); see [releases](https://github.com/lsy223622/UniDERP/releases) for version-specific results.
+| Mode | Role | Remote Relays & Sharing | Best For |
+| --- | --- | --- | --- |
+| **Standalone** | Controller + automatic built-in relay | Disabled (auto-grants owner's new tailnets) | Single-server self-hosters serving multiple personal/team tailnets |
+| **Controller** | Cluster control plane + optional built-in relay | Full multi-provider enrollment & 3-step sharing | Pooling DERP servers across friends or organizations |
+| **Member node** | Relay-only node joining an existing controller | Connects to one controller; keeps own local admin & bandwidth ceiling | Contributing a relay host while retaining full machine control |
 
-## Build
+## Quick Start
 
-Use Go 1.27.3 and the pinned `tailscale.com v1.102.3`. Build both binaries; a stock `derper` does not implement the policy interface:
+> [!NOTE]
+> **Prerequisites (Linux/amd64 Docker host):**
+> - A public DNS name pointing to your host with trusted TLS on TCP `443`.
+> - UDP `3478` (IPv4 & IPv6) open in host and cloud firewalls for STUN.
+> - Outbound HTTPS from the controller to Tailscale APIs and member relay domains (private relay IPs require explicit `allowed_node_cidrs` in controller config).
 
-```sh
-CGO_ENABLED=0 go build -trimpath -o uniderp ./cmd/uniderp
-go run ./scripts/build-derper -out derper
-UNIDERP_TEST_DERPER="$PWD/derper" go test ./...
-go vet ./...
-docker build --build-arg UNIDERP_VERSION=v2-local \
-  --build-arg UNIDERP_COMMIT="$(git rev-parse HEAD)" -t uniderp:v2-local .
-```
+### 1. Start the container
 
-The builder verifies the upstream version, commit and module checksum, verifies and applies [the patch](patches/tailscale/uniderp.patch), then tests the patched packages. The prepared upstream module uses the root module's Go minimum version and selected `golang.org/x/crypto` and `golang.org/x/net` versions, including when using `-prepare`. [release-manifest.yaml](release-manifest.yaml) records the upstream commit, patch digest and base-image digests. `uniderp version` reports the product version, commit, upstream version and patch ID. Local builds without release metadata report development values.
-
-## Deploy the controller
-
-The following commands target a Linux Docker host. Set a public DNS name with trusted TLS on TCP 443 and allow UDP 3478 for STUN. Outbound HTTPS must reach Tailscale's OAuth and device APIs and member domain endpoints. Public node domains are checked over HTTPS on port 443; private destinations require an explicit controller `allowed_node_cidrs` deployment decision.
+Create a persistent `data` directory owned by UID/GID `10001` and launch the stack with [`docker-compose.example.yaml`](docker-compose.example.yaml):
 
 ```sh
 mkdir -p data
@@ -47,43 +70,19 @@ docker compose -f docker-compose.example.yaml pull
 docker compose -f docker-compose.example.yaml up -d
 ```
 
-[config.example.yaml](config.example.yaml) enables the controller, using `/data/controller.sqlite`, `/data/controller.key` and `/data/node`. The image runs as UID/GID 10001, with a read-only root filesystem and a private `/run/uniderp` tmpfs. Keep `/data` writable by that UID; mount the whole directory so keys, SQLite WAL files and node state persist together. Admin and health listeners remain local.
+The container (`ghcr.io/lsy223622/uniderp:latest`) runs as non-root `10001:10001` on a read-only root filesystem (Distroless, no shell) with `/run/uniderp` mounted as a private `tmpfs`. On an empty `/data` directory, UniDERP automatically generates a bootstrap config (`setup_required: true`) and opens the management service.
 
-Open `https://YOUR-CONTROLLER-DOMAIN/manage/`. When no administrator is configured, the page asks you to choose the first administrator's username, password (12–72 bytes) and password confirmation, then signs you in. Later visits use the normal login page.
+### 2. Configure your reverse proxy
 
-The console supports Simplified Chinese and English. Language defaults to the browser preference; choose Auto, 简体中文 or English before login or from the account menu. The choice is remembered, and switching languages preserves unsaved inputs, open menus and ongoing operations. Copied commands and DERP maps keep their original contents.
+Route management paths (`/manage/`, `/api/v1/`, `/cluster/v1/`) to port `3378` and DERP relay traffic to port `3377`. Redirect the exact `/manage` path to `/manage/` so it doesn't fall through to `derper`.
 
-With no existing configuration, the daemon writes a bootstrap configuration and opens the management service before starting any relay or controller business. After creating the local administrator, choose **Standalone**, **Controller** or **Member node**, save the public domain, listeners, public ports and TLS mode, then apply. A member's Local node page accepts the controller HTTPS origin and one-time enrollment code. The controller administrator can register its built-in DERP node from Local node; registration still proves the node key and public HTTPS domain. Standalone prepares that node automatically and grants it access when its owner adds a new Tailnet. Incomplete registration or automatic grants show their status and an explicit retry action. Existing YAML without `mode` keeps its controller/member role; explicit `mode: standalone`, `controller` or `member` must agree with `controller.enabled`.
-
-### Instance modes
-
-Standalone runs the controller and its local relay with the same navigation as Controller. Remote enrollment and authorization actions are disabled; local configuration, accounts, Tailnets and bandwidth rules remain available. Automatic grants apply only when the local node owner adds a new Tailnet. Restarting, changing mode or refreshing credentials does not restore revoked grants or authorize existing Tailnets.
-
-Use **Local settings → Switch instance mode** after initial setup; ordinary settings and configuration reload cannot change mode. Only the selected local administrator can switch it. The workflow preserves the local hostname, ports, TLS files and bandwidth ceiling. Switching a controller to Standalone or Member revokes remote access first. An online node must acknowledge that the empty policy was applied; an offline node remains pending until it applies revocation or all historically issued permissions are proven expired. Older nodes may lack that expiry evidence and must reconnect. Cancellation does not restore revoked access.
-
-Switching to Member seals the controller database and matching key under the instance state directory, keeps only the selected local administrator active, and clears the old membership and policy cache. Returning from Member defaults to a new cluster; choose **Restore archived controller** explicitly to use this instance's sealed cluster. Restore keeps the administrator's current password and does not revive old sessions, enrollment codes or remote grants. The management endpoint remains available during switching. Progress and retry state survive restart; sign in again after activation.
-
-Local settings belong to that controller or DERP node's administrator. Saving persists them; applying restarts the local relay while keeping the management service and accounts available. A member can log in and leave while the controller is unavailable. Leaving closes existing relay connections, clears registration and cached permissions, and keeps the node key and local bandwidth limit. Online release also revokes existing grants; re-enrollment needs a new code, the original key and new sharing consent. Use the controller console for sharing grants, total policy budget, owner/shared weights and Tailnet rules. The local total limit is independent: each RX/TX scheduler uses the smaller of the controller budget and the local limit; zero adds no local limit. Higher controller budgets apply successfully and do not change the local setting or original cached policy. Status shows the received policy budget and actual scheduler budget separately.
-
-For automated deployment, create a temporary `/data/admin-password` file containing a 12–72 byte password, readable only by UID 10001. Write it with a protected editor or secret provisioning tool; keep its contents out of command arguments and logs. Initialize through the local admin socket, then delete the temporary file:
-
-```sh
-docker exec uniderp uniderp controller init \
-  --username admin --password-file /data/admin-password
-```
-
-Navigation has an independent Overview and Controller, Nodes and Tailnet groups, with pages determined by the deployment role and account permissions; empty groups are hidden. My account, Account management and System/Light/Dark appearance are in the bottom-left account menu. Controller administrators manage the cluster, accounts and built-in DERP node. Providers manage their own nodes and Tailnets; members manage their Tailnets and node-use permissions. An independent DERP node administrator only manages that node. Controller administrators create providers or members and can change their role, invalidating existing sessions. A provider who still owns nodes cannot be downgraded. Existing ordinary accounts that own nodes become providers on upgrade, preserving resources, passwords and sessions. Platform passwords are separate from Tailnet credentials; a Tailnet API failure does not prevent platform login.
-
-### TLS and proxy
-
-`tls_mode: external` means the reverse proxy terminates TLS and derper receives HTTP. `tls_mode: passthrough` means derper terminates TLS and loads its own certificate; clients may connect directly or through a TCP proxy that forwards TLS unchanged. The name refers to passing TLS through an upstream proxy to derper.
-
-The external profile publishes DERP HTTP at `127.0.0.1:3377` and independent management HTTP at `127.0.0.1:3378`. Set `server.management.listen: ":3378"` in existing configurations to enable this second listener; new bootstrap configurations already enable it. A host reverse proxy terminates HTTPS, preserves HTTP/1.1 upgrades, and streams long-lived control responses. Route management paths directly to 3378 so the console works before relay setup and while the relay is stopped. The UI is served at `/manage/`, so redirect the exact path `/manage` there before it can fall through to the DERP route. In an existing Nginx TLS server:
+Example Nginx server block (inside an existing HTTPS `server {}`):
 
 ```nginx
 location = /manage {
     return 301 /manage/;
 }
+
 location ~ ^/(manage|api/v1|cluster/v1)/ {
     proxy_pass http://127.0.0.1:3378;
     proxy_http_version 1.1;
@@ -92,6 +91,7 @@ location ~ ^/(manage|api/v1|cluster/v1)/ {
     proxy_request_buffering off;
     proxy_read_timeout 3600s;
 }
+
 location / {
     proxy_pass http://127.0.0.1:3377;
     proxy_http_version 1.1;
@@ -104,11 +104,100 @@ location / {
 }
 ```
 
-The proxy needs a valid certificate and DNS configuration. If it runs in a different container, arrange a private backend network instead of treating that container's loopback as the host. STUN uses UDP 3478 directly and is not an HTTP proxy route.
+> [!TIP]
+> Management (`:3378`) is intentionally decoupled from `derper` (`:3377`), so the Web UI stays accessible during initial setup and relay restarts. If your reverse proxy runs in another container, attach both containers to a shared Docker network instead of `127.0.0.1`. STUN uses UDP `3478` directly and should not go through the HTTP proxy.
 
-Direct TLS or TCP passthrough deployments also need an independently reachable HTTPS management endpoint forwarding to 3378. Serving the console only through derper's TLS listener prevents recovery while that listener is stopped. Keep the public node domain's `/cluster/v1/domain-challenge/` reachable over HTTPS 443. The management listener is HTTP and should only be exposed through a trusted HTTPS proxy or private backend network. The Web console uploads and validates manual PEM certificates and keys, saves a complete pair under `/data`, then applies it on relay restart. It does not configure host DNS, port publishing or proxy certificates.
+### 3. Complete initial setup
 
-For direct Let's Encrypt TLS, use [docker-compose.letsencrypt.example.yaml](docker-compose.letsencrypt.example.yaml) and set:
+Open `https://YOUR-DOMAIN/manage/` in your browser:
+
+1. Create the first administrator account (12–72 byte password). You will be signed in automatically.
+2. Choose your instance mode: **Standalone**, **Controller**, or **Member node**.
+3. Set your public hostname, listener addresses, public DERP/STUN ports, and TLS mode, then **Save** and **Apply**.
+
+<details>
+<summary>Headless / automated CLI initialization (skip web setup)</summary>
+
+Create a temporary `/data/admin-password` file readable only by UID `10001` (keep passwords out of CLI flags and logs), initialize over the admin socket, and remove the file:
+
+```sh
+docker exec uniderp uniderp controller init \
+  --username admin --password-file /data/admin-password
+rm -f data/admin-password
+```
+
+</details>
+
+### 4. Bind a Tailnet & update your DERP map
+
+1. Go to **My Tailnets → Connect Tailnet**.
+2. Enter your canonical Tailnet ID (`T...` from Tailscale **General** settings) and a dedicated OAuth client secret scoped **only** to `devices:core:read` ([Tailscale OAuth docs](https://tailscale.com/docs/features/oauth-clients)). UniDERP extracts the client ID automatically.
+3. Click **Show DERP map** on your Tailnet:
+   - Copy or download the generated `derpMap` JSON, **or**
+   - Expand **Merge into Tailscale configuration**, paste your full JSON/HuJSON Tailscale policy, pick your default/custom DERP options, generate, and copy the merged policy back into the Tailscale Admin Console ([custom DERP docs](https://tailscale.com/docs/reference/derp-servers/custom-derp-servers)).
+
+Everything in the policy merger runs strictly in browser memory — UniDERP never modifies your Tailscale policy automatically.
+
+## Member Relays & Sharing
+
+### Joining a member relay
+
+Both controllers and members can use [`docker-compose.example.yaml`](docker-compose.example.yaml) (or [`config.node.example.yaml`](config.node.example.yaml) as a starting point for `./data/config.yaml`) — each host keeps its own `/data` directory.
+
+1. On the controller, the node provider goes to **My nodes → Add DERP node**, enters the member's exact public hostname, and copies the **30-minute single-use enrollment code**.
+2. On the member host, enroll either via **Local node** in the member's Web console, or via CLI using a protected file:
+   ```sh
+   docker exec uniderp-node uniderp node enroll \
+     --controller https://control.example.com --code-file /data/enrollment-code
+   rm -f data/enrollment-code
+   ```
+
+Enrollment verifies both the node's persistent Ed25519 key (`/data/node/node.key`) and control of its public HTTPS `443` domain (`/cluster/v1/domain-challenge/`). The controller's built-in relay uses the exact same registration model (and is prepared automatically in **Standalone** mode).
+
+### Sharing across tailnets
+
+- **Your own tailnet → your own relay:** Active immediately upon selection (and auto-granted for new tailnets in Standalone mode).
+- **Third-party tailnet → another provider's relay:**
+  1. Tailnet owner clicks **Request access** in **Node list**.
+  2. Relay provider approves in **Incoming requests**.
+  3. Tailnet owner confirms in **Node access grants** before devices are admitted.
+
+> [!NOTE]
+> DERP maps are purely for client discovery. Even if an unapproved or revoked node stays in a tailnet's DERP map, the relay will reject its device keys.
+
+## Bandwidth & Expiration
+
+### Per-tailnet QoS scheduling
+
+- **Owner / Shared Split:** Providers configure a total payload budget (`100 Mbps` by default) and group weights (`8:2` owner/shared by default). Under sustained contention, owner traffic receives ~80% and shared traffic ~20%; idle capacity from either group can be borrowed.
+- **Weight Fairness:** Shared tailnets divide the shared group by Tailnet weight — opening more devices or connections does not multiply bandwidth share. Optional hard limits can cap group or per-tailnet borrowing, and rule updates take effect without re-confirming grants.
+- **Separate RX / TX Budgets:** Receive and transmit directions use independent byte schedulers metering relay payload bytes (excluding transport/TLS overhead).
+- **Local Member Ceilings:** Member admins keep an independent `max_budget_bps` local ceiling (`0` = no extra local limit). Each direction uses `min(controller budget, local limit)`. Receiving a higher controller budget applies cleanly without overwriting the local cap.
+
+### Deadlines & revocation
+
+- **Bounded Offline Survival:** A device remains authorized until the **earliest** of:
+  1. **Identity cache retention** (`24h` default from last *complete* OAuth refresh; failed/partial syncs do not extend it)
+  2. **Controller contact retention** (`24h` default from last successful heartbeat)
+  3. **Explicit grant expiration** (if set)
+  4. **Tailscale device key expiration**
+- **Online Revocation:** The Web UI tracks `desired`, `received`, and `applied` policy revisions separately. Active DERP connections are closed immediately once `derper` reports the new policy applied.
+
+## TLS & Reverse Proxy
+
+| Setup | `tls_mode` | `cert_mode` | Notes |
+| --- | --- | --- | --- |
+| **Behind Reverse Proxy** *(Recommended)* | `external` | `none` | Proxy terminates TLS; `derper` listens on plain HTTP (`127.0.0.1:3377`). |
+| **Direct Let's Encrypt** | `passthrough` | `letsencrypt` | `derper` terminates TLS on `:443` via [`docker-compose.letsencrypt.example.yaml`](docker-compose.letsencrypt.example.yaml) (uses `NET_BIND_SERVICE`). |
+| **Manual PEM Certificate** | `passthrough` | `manual` | `derper` loads PEM cert/key from `cert_dir` (or uploaded via Web UI); supports non-`443` ports. |
+
+> [!IMPORTANT]
+> Even in `passthrough` mode, keep an HTTPS reverse proxy forwarding `/manage/`, `/api/v1/`, and `/cluster/v1/` to port `3378` so you can still access the console when `derper` is stopped and so `/cluster/v1/domain-challenge/` remains reachable over HTTPS `443`.
+
+<details>
+<summary>Direct Let's Encrypt configuration (standalone & behind an existing HTTP proxy)</summary>
+
+Set `server.derp` in `config.yaml`:
 
 ```yaml
 server:
@@ -121,102 +210,131 @@ server:
     cert_dir: /data/certs
 ```
 
-This profile publishes TCP 80/443 and grants `NET_BIND_SERVICE`. Certificate issuance and your production reverse proxy must be verified in your deployment.
+- **Standalone host:** Expose TCP `80` and `443` (using [`docker-compose.letsencrypt.example.yaml`](docker-compose.letsencrypt.example.yaml)).
+- **Behind a TLS-terminating HTTP proxy:** TLS-ALPN challenges cannot traverse a TLS-terminating proxy. Forward `/.well-known/acme-challenge/` for `relay.example.com` to `derper`'s internal HTTP port `80` (mapped to loopback on the host) so [HTTP-01](https://letsencrypt.org/docs/challenge-types/#http-01-challenge) succeeds.
+- First issuance allows up to ~2 minutes during startup readiness checks. Always preserve the full `cert_dir` (including the ACME account key) in backups.
 
-When an existing HTTP proxy terminates public TLS, route this domain's `/.well-known/acme-challenge/` requests to derper's internal HTTP port 80 so the [HTTP-01 challenge](https://letsencrypt.org/docs/challenge-types/#http-01-challenge) can reach its handler. A TLS-terminating proxy cannot pass the TLS-ALPN challenge to the backend. For a shared host, publish that HTTP listener only on a loopback port and change only the relay domain's challenge location. Keep the configured DERP TLS listener on container port 443 and normal upstream certificate/SNI validation. The first certificate can take longer than an ordinary readiness probe; automatic mode allows about two minutes for startup. Preserve all of `cert_dir`, including the ACME account key, when restarting or backing up.
+</details>
 
-For an existing certificate, use `cert_mode: manual`. Place the PEM certificate chain, including the leaf and required intermediates, in `relay.example.com.crt`, and its matching private key in `relay.example.com.key`, under `cert_dir`. The certificate must cover `server.hostname`. Make the directory accessible to UID 10001 and keep the private key readable only by that service identity. Manual certificates are loaded when derper starts; restart the node after replacing them.
+<details>
+<summary>Manual certificates, non-443 ports & Nginx HTTPS upstream</summary>
 
-Manual TLS can use a non-443 backend port:
+1. Upload the PEM certificate chain and private key directly in **Local settings**, **or** place `<hostname>.crt` (leaf + intermediates) and `<hostname>.key` in `cert_dir` (`relay.example.com.crt` / `relay.example.com.key`), readable only by UID `10001`.
+2. To run `derper` on a non-`443` backend port (e.g., mapping host `3489` → container `3377`):
+   ```yaml
+   server:
+     hostname: relay.example.com
+     derp:
+       listen: ":3377"
+       stun_listen: ":3478"
+       tls_mode: passthrough
+       cert_mode: manual
+       cert_dir: /data/certs
+   ```
+   Update the node resource's **Public DERP TCP port** (and **Public STUN UDP port** if changed) in the console and re-export tailnet DERP maps. Keep HTTPS `443` reachable for controller domain verification.
+3. Test loopback SNI verification:
+   ```sh
+   curl --resolve relay.example.com:3489:127.0.0.1 \
+     https://relay.example.com:3489/derp/probe
+   ```
+4. If Nginx terminates public TLS and re-encrypts to a `passthrough` backend, enable upstream SNI and certificate verification (Nginx defaults to depth `1` and verification off):
+   ```nginx
+   proxy_pass https://127.0.0.1:3489;
+   proxy_ssl_server_name on;
+   proxy_ssl_name relay.example.com;
+   proxy_ssl_verify on;
+   proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+   proxy_ssl_verify_depth 3;
+   ```
 
-```yaml
-server:
-  hostname: relay.example.com
-  derp:
-    listen: ":3377"
-    stun_listen: ":3478"
-    tls_mode: passthrough
-    cert_mode: manual
-    cert_dir: /data/certs
-```
+</details>
 
-For example, publishing host TCP 3489 to container TCP 3377 exposes direct TLS on 3489. Set the node resource’s public DERP TCP port to 3489 in the management page. Its public STUN UDP port is configured separately. These ports default to 443/3478 and describe the host mapping or proxy entry points, not container listeners; map export and independent probes use the saved values. Owners and administrators can change them; sharers can read them. Re-export and update each tailnet’s map after a change. The controller still verifies the node's public HTTPS domain on port 443, so keep that entry point reachable too. Open the published port in both the host and cloud firewall, and serve every advertised DNS address family. Let's Encrypt mode requires the configured DERP listener on 443 and its ACME entry points; changing a port alone does not adapt that mode.
+## Operations & CLI
 
-Manual TLS requires SNI matching `server.hostname`. To check a loopback backend while preserving the hostname and normal certificate validation, use:
+### CLI reference
 
-```sh
-curl --resolve relay.example.com:3489:127.0.0.1 \
-  https://relay.example.com:3489/derp/probe
-```
+All administrative CLI commands communicate over the local Unix socket (`/run/uniderp/admin.sock` by default; override with `--socket <path>`):
 
-An HTTP reverse proxy can also terminate public TLS and establish a separate TLS connection to a `passthrough` backend. This differs from forwarding TLS unchanged through a TCP proxy. In the earlier Nginx location, replace the HTTP `proxy_pass` and add:
+| Command | Description |
+| --- | --- |
+| `uniderp version` | Print UniDERP version, git commit, pinned Tailscale version, and patch ID |
+| `uniderp serve [--config path] [--derper binary]` | Run the daemon (container entrypoint) |
+| `uniderp controller init --username NAME --password-file PATH` | Create the first administrator via protected password file |
+| `uniderp controller recover --user-id ID --password-file PATH` | Reset a locked-out local administrator password |
+| `uniderp node enroll --controller URL --code-file PATH` | Enroll a node using a single-use enrollment code file |
+| `uniderp config reload` | Reload `config.yaml` (listener/TLS/hostname changes still require a restart) |
+| `uniderp derp restart` | Restart the managed `derper` child process |
 
-```nginx
-proxy_pass https://127.0.0.1:3489;
-proxy_ssl_server_name on;
-proxy_ssl_name relay.example.com;
-proxy_ssl_verify on;
-proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
-proxy_ssl_verify_depth 3;
-```
-
-The CA bundle path must exist inside the proxy's container or host. Nginx defaults to no upstream SNI, disabled upstream certificate verification and a verification depth of 1. A valid longer chain can fail with `certificate chain too long`; choose a depth sufficient for the deployed chain rather than disabling verification. The example uses 3. These `proxy_ssl_*` settings apply only to an HTTPS backend; the `external` HTTP backend needs none of them. See the [Nginx upstream TLS directives](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_ssl_verify_depth).
-
-## Join a relay
-
-On the member host, copy [config.node.example.yaml](config.node.example.yaml) to `data/config.yaml`; set `node.controller_url` to the controller's HTTPS origin and `server.hostname` to the member's own public domain. Prepare `data` with the same UID 10001 and restrictive permissions, then start [docker-compose.example.yaml](docker-compose.example.yaml). Controller and member deployments use the same Compose file, each with its own `data` directory. Configure member TLS/proxy and STUN as above; adjust the container name and ports if colocating services.
-
-In **My nodes**, the provider creates a relay resource for that exact domain and obtains a single-use enrollment code valid for 30 minutes. Put the code in a protected `/data/enrollment-code` file on the member host:
-
-```sh
-docker exec uniderp-node uniderp node enroll \
-  --controller https://control.example.com --code-file /data/enrollment-code
-```
-
-Delete the temporary file after success. Enrollment verifies possession of the node's private key and control of its HTTPS domain. Keep `/data/node/node.key`, registration and policy state persistent. To register the controller's own relay, create its resource and run the same command in container `uniderp`, using its controller HTTPS origin. Administrator status alone does not grant relay access.
-
-## Bind and share tailnets
-
-1. In **My Tailnet**, enter the canonical `T...` Tailnet ID from Tailscale's General settings and an OAuth client secret configured for `devices:core:read` only. UniDERP extracts the client ID from the secret, requests that read scope and synchronizes device node keys. A successful read cannot prove the original OAuth client lacks other permissions; the owner must check its configuration. See [Tailscale OAuth clients](https://tailscale.com/docs/features/oauth-clients) and [trust credential scopes](https://tailscale.com/docs/reference/trust-credentials).
-2. Select a relay in the directory and request access for your tailnet. Its provider approves the request. The applicant then confirms activation. Before confirmation, the grant cannot admit devices. A provider's own tailnet becomes active directly.
-3. Open **My Tailnets → Show DERP map** to copy/download the map or expand **Merge into Tailscale configuration**. Paste the complete current JSON/HuJSON policy, choose the default/custom DERP options, generate and copy the complete result, then check and save it in Tailscale. The tool processes policy text only in your browser, preserves unrelated policy text and comments, and renumbers conflicting added regions within 900–999. Replacing custom regions retains `null` exclusions and overrides outside that range. UniDERP does not update the Tailscale policy automatically. See [custom DERP servers](https://tailscale.com/docs/reference/derp-servers/custom-derp-servers).
-
-The map advertises effective authorized resources using their saved public DERP TCP and STUN UDP ports, which default to 443 and 3478. Discovery and authorization are separate: retaining a removed map entry does not authorize a device key. Stock-client compatibility is the intended interface; the local library-client tests are not a substitute for testing stock applications in real tailnets.
-
-## Bandwidth and expiration
-
-Providers set a payload budget and owner/shared group weights; the initial budget is 100 Mbps with an 8:2 split. Under sustained contention that allocates approximately 80% to the owner group and 20% to the shared group. Idle capacity can be borrowed. Shared tailnets divide their group by their own weights, regardless of device/connection count. Optional group/tailnet ceilings limit borrowing. Rule changes apply without a new sharing confirmation.
-
-RX and TX have separate byte schedulers and budgets. Rates and counters describe relay payload, excluding transport overhead; RX+TX is not one combined budget. Packet size, burst and observation interval affect short samples. This is not a bandwidth reservation for the entire host or a WAN throughput guarantee.
-
-A device remains effective only until the earliest of its identity-retention deadline, controller-contact deadline, explicit grant expiration and actual device-key expiration. Identity retention starts at the last complete successful API refresh; failed or partial refreshes do not extend it. Control retention starts at the last successful controller heartbeat. Both initial retention settings are 24 hours and administrators can change them. Existing cached deadlines remain absolute across outages and restarts.
-
-Online revocation closes connections when the node applies the new policy. Controller submission, node receipt and actual derper application are shown separately; a received revision is not an applied ACK. An offline relay can use its existing cache only until its original deadline. Removing a resource from the controller cannot instantly contact an offline process.
-
-## Operate and recover
-
-The console separates heartbeat/application state, device/grant deadlines, interval traffic rates and independent DERP/STUN probe results. A probe records its own observation time and does not prove every client's path. Participants see their own tailnet usage; providers and platform administrators have broader resource visibility. Events and audit are scoped to relevant resources and record the actual administrator actor.
-
-Pause a relay before deleting it or changing its domain. A connected relay must ACK an empty policy first. A domain change preserves node identity, requires new HTTPS domain proof and leaves the relay paused until explicitly enabled. Update the relay's hostname configuration, DNS and TLS/proxy for the new domain; listener/TLS/hostname changes require a daemon restart after config reload. Keep the controller origin used by enrolled nodes reachable; changing a relay domain does not migrate that origin. For a copied node identity, stop duplicate processes before recovering its instance in the console. A new node process waits a complete 90-second prior-instance lease window before renewing its session, since a committed heartbeat can have a newer deadline than the node last persisted. Its cached policy keeps its original absolute deadlines; do not delete keys to bypass conflicts.
+Useful Docker commands & local health probes (`127.0.0.1:9090` → `/health/live`, `/health/ready`, `/health/startup`):
 
 ```sh
+docker run --rm --entrypoint /usr/local/bin/uniderp ghcr.io/lsy223622/uniderp:latest version
 docker exec uniderp uniderp config reload
 docker exec uniderp uniderp derp restart
 docker stop --time 30 uniderp
 ```
 
-Back up configuration and the complete persistent directory while the service is stopped, or use a consistent SQLite backup that accounts for its WAL. Preserve the controller database together with `controller.key`, node private key/registration, policy and its `.watermark`, persistent derper identity and certificates. Restoring a database without its matching encryption key cannot recover encrypted OAuth secrets. Preserve these files before diagnosing failure; do not substitute an empty database or delete node state. Local account recovery uses `controller recover --user-id ID --password-file PATH` over the protected admin socket.
+### Backup & restore
 
-## Migrate from v1
+> [!IMPORTANT]
+> Stop the container (or take a consistent SQLite backup that includes the WAL) and back up the **entire `/data` directory** together:
+> - `config.yaml`
+> - `controller.sqlite` **and its matching `controller.key`** (restoring a DB without its matching key cannot decrypt OAuth secrets)
+> - `/data/node/` (`node.key`, registration, cached policy, `.watermark`, and derper key)
+> - `certs/` (manual certs or ACME certificates + account key)
+>
+> Never delete node keys or swap in an empty database to resolve a failure or conflict.
 
-Stop the previous MultiDERP/UniDERP process and back up its complete configuration, data directory and exact image/version. Create a separate v2 data directory and `version: 2` configuration. Initialize platform accounts, re-enter read-only OAuth credentials, register relay domains and recreate sharing approval/confirmation. Export and review the new DERP maps before updating each tailnet policy.
+<details>
+<summary>Switching instance modes (Standalone / Controller / Member)</summary>
 
-Version 1 configuration is rejected with a migration error. Old verifier state cannot be converted to an OAuth client secret or sharing authorization and is not automatically deleted. To roll back, stop v2 and restore the old image with its original configuration/data and reviewed policy. Do not point an older binary at the v2 SQLite database.
+After setup, mode changes can only be triggered by the selected local administrator in **Local settings → Switch instance mode** (saving `config.yaml` or `config reload` cannot change roles):
 
-## Release and validation
+- **Controller → Standalone / Member:** Revokes all remote grants first, waiting until online nodes acknowledge an empty policy or offline nodes' historical permissions are proven expired. Cancellation does not restore revoked grants.
+- **To Member:** Seals the controller database and matching `controller.key` into an encrypted archive in the state directory, keeping only the chosen local admin active.
+- **Member → Controller / Standalone:** Starts a fresh cluster by default, or lets you explicitly pick **Restore this instance's archived cluster** (keeps current admin password; old sessions, codes, and revoked grants stay inactive).
+- Hostname, ports, TLS configuration, and local bandwidth ceilings are preserved across all switches.
 
-CI builds patched derper for integration tests and runs Linux race checks on both the patched upstream data path and the controller/cluster packages. Local evidence includes scoped API/browser workflows, trusted local TLS and STUN, DERP library relay/revocation, deterministic and controlled byte-scheduling tests, and actual Linux race execution. Public DNS, real OAuth, stock applications and WAN behavior remain separate acceptance requirements.
+</details>
 
-The image workflow accepts stable `vX.Y.Z` and prerelease tags such as `v2.0.0-rc.3`. A prerelease produces its explicit version image tag and does not update `latest`; stable tags update `latest` only in the new `ghcr.io/lsy223622/uniderp` package. Historical MultiDERP tags and the `ghcr.io/lsy223622/multiderp` package remain separate for v1 deployments and rollback.
+<details>
+<summary>Domain changes, leaving a cluster & identity conflicts</summary>
 
-UniDERP is licensed under [GNU GPL v3](LICENSE). See [SECURITY.md](SECURITY.md) for trust and reporting, [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the patched upstream license, and [CHANGELOG.md](CHANGELOG.md) for release history.
+- **Changing a relay domain or deleting a node:** Pause the node first and wait for the online relay to acknowledge the empty policy. A domain change keeps the node's Ed25519 identity, requires fresh HTTPS `443` verification, and leaves the relay paused until re-enabled.
+- **Leaving a cluster:** Members can leave from **Local settings** even if the controller is unreachable. Local DERP connections close and registration/policy caches are cleared, while `node.key` and the local bandwidth ceiling are kept.
+- **Copied node identity conflict:** Two active processes must never share the same `node.key`. Stop the duplicate instance, then select the surviving instance in the console to recover. A restarting node may wait up to the 90-second prior heartbeat lease window before renewing its session.
+
+</details>
+
+<details>
+<summary>Migrating from v1 (MultiDERP)</summary>
+
+UniDERP v2 rejects `version: 1` configurations with a migration error, and v1 `tsnet` verifier states cannot be converted into v2 OAuth secrets or grants.
+
+1. Stop v1 and back up its config, full data directory, and exact image tag/digest (legacy v1 images remain on `ghcr.io/lsy223622/multiderp`).
+2. Deploy v2 with a **separate** `/data` directory and `version: 2` config (see [`config.example.yaml`](config.example.yaml) / [`config.node.example.yaml`](config.node.example.yaml)).
+3. Initialize accounts, re-enter `devices:core:read` OAuth credentials, re-enroll relays, recreate sharing grants, and update Tailnet DERP maps.
+
+</details>
+
+## Building from Source
+
+UniDERP requires **Go 1.27.3** and builds two binaries (`uniderp` and the patched `derper` against pinned `tailscale.com v1.102.3`):
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o uniderp ./cmd/uniderp
+go run ./scripts/build-derper -out derper
+UNIDERP_TEST_DERPER="$PWD/derper" go test ./...
+go vet ./...
+node --test scripts/test-ui-i18n.cjs scripts/test-derp-policy.cjs scripts/test-derp-policy-ui.cjs
+docker build --build-arg UNIDERP_VERSION=v2-local \
+  --build-arg UNIDERP_COMMIT="$(git rev-parse HEAD)" -t uniderp:v2-local .
+```
+
+[`scripts/build-derper`](scripts/build-derper/main.go) verifies the pinned upstream version, commit, module checksum, and [`patches/tailscale/uniderp.patch`](patches/tailscale/uniderp.patch) SHA-256 digest, aligns `golang.org/x/crypto` and `golang.org/x/net` pins, and runs the patched `derper` package tests. Pinned versions and base-image digests are recorded in [`release-manifest.yaml`](release-manifest.yaml).
+
+## Platform Support & License
+
+- **Containers:** Official images are published for `linux/amd64` at `ghcr.io/lsy223622/uniderp`. Stable tags (`vX.Y.Z`) update `:latest`; prerelease tags (e.g., `v2.0.0-rc.3`) do not. Pin by image digest for immutable production deployments.
+- **Other Architectures / OS:** Windows (`windows/amd64`) binaries are compiled in CI, but no Windows release archive or `linux/arm64` image is currently published.
+- **License:** [GNU GPL v3](LICENSE) · [Security Policy](SECURITY.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) · [Changelog](CHANGELOG.md)

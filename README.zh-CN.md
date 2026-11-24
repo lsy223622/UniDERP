@@ -1,43 +1,66 @@
-[English](README.md) | 简体中文
+<div align="center">
 
-# UniDERP v2
+# UniDERP
 
-UniDERP 让自建 Tailscale DERP 中继服务多个独立 tailnet。单个主控管理平台账号、只读设备身份、服务器资源和共享授权；每个中继运行 patched `derper`，根据有期限的本地策略缓存核验设备公钥，并按 tailnet 调度流量。客户端使用标准 DERP 协议，尾网管理员手动配置 DERP map。
+**在多个独立 Tailnet 之间共享自建 Tailscale DERP 中继 — 自带管理面板、按 Tailnet 公平限速、无需修改客户端。**
 
-主控本机也可提供中继，注册和授权规则与成员节点相同。成员保存节点身份、策略和独立的本机管理员账号；Tailnet OAuth 凭据和共享资源账号留在主控。Tailscale 继续负责对端身份、网络策略和 WireGuard 加密。
+[![Release](https://img.shields.io/github/v/release/lsy223622/UniDERP?label=release)](https://github.com/lsy223622/UniDERP/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/lsy223622/UniDERP/ci.yml?branch=main&label=CI)](https://github.com/lsy223622/UniDERP/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/badge/Go-1.27.3-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Docker](https://img.shields.io/badge/Docker-linux%2Famd64-2496ED?logo=docker&logoColor=white)](Dockerfile)
+[![License: GPL v3](https://img.shields.io/github/license/lsy223622/UniDERP)](LICENSE)
 
-此版本面向 Linux/amd64。Compose 示例使用 `ghcr.io/lsy223622/uniderp:latest`，跟随最新稳定版；预发布不会更新 `latest`。Windows 二进制有构建检查，本次不提供 Windows 下载包或 ARM64 镜像。
+[English](README.md) · **简体中文**
 
-已使用公开候选镜像完成隔离验收，包括首次管理员网页设置、两个独立真实 Tailnet 的只读 OAuth 与原版 Tailscale 应用、主控/成员节点注册、确认时准入、external/手动证书 TLS 转发、在线撤销、分角色网页流程，以及真实 DERP map 剪贴板和下载内容。完整停机备份已恢复，并核对数据库、密钥、节点策略及证书，再通过新的 OAuth 身份读取和原版客户端中继连接验证。真实 Let's Encrypt 签发和公开镜像重启后的缓存复用已验证；续期行为使用上游受控测试验证，未宣称完成临近到期的生产续期。
+[功能特性](#功能特性) · [架构与模式](#架构与模式) · [快速开始](#快速开始) · [TLS 与反向代理](#tls-与反向代理) · [日常运维](#日常运维与-cli) · [源码构建](#从源码构建)
 
-四个原版客户端通过强制公网 DERP 路径传输了实际数据。在 8 Mbps 载荷预算、自用/共享组权重 8:2 下，RX 与 TX 各方向测得共享组独占约 8 Mbps、争用时约 6.4/1.6 Mbps、自用端点停止后共享组恢复约 8 Mbps。另行计量的应用字节吞吐更低且有变化。这些隔离观测不构成长期公网吞吐或可用性保证。
+</div>
 
-```sh
-docker pull ghcr.io/lsy223622/uniderp:latest
-docker run --rm --entrypoint /usr/local/bin/uniderp \
-  ghcr.io/lsy223622/uniderp:latest version
+---
+
+官方 `derper` 的节点校验机制一次只能绑定一个 Tailnet。如果你和朋友各自维护着几台自建 DERP 服务器，想把节点池化共享给多个独立的 Tailnet 使用，又不想合并网络、折腾客户端或交出主机控制权，UniDERP 就是为此设计的。
+
+由一台**主控（Controller）**通过只读 OAuth 同步各 Tailnet 的设备公钥、管理共享授权，再通过 HTTPS 控制流把带有效期和 QoS 规则的策略下发给**成员节点（Member）**及本机内置中继。每个节点运行打了补丁的 `derper` 在本地执行准入校验与带宽调度。
+
+## 功能特性
+
+- **零客户端改动** — 原版 Tailscale 客户端直接使用，走标准 DERP 协议和自定义 DERP map；WireGuard 端到端加密与 Tailnet ACL 策略完全保留在 Tailscale 侧。
+- **三步走共享握手** — 自己的 Tailnet 使用自己的节点即选即用；跨账号共享需经过 *发起申请 → 节点提供者批准 → 申请方确认* 后才会放行设备。
+- **只读 OAuth 设备同步** — 仅使用 `devices:core:read` 只读凭据，并使用 `controller.key` 在主控本地加密存储；中继节点无需加入任何 Tailnet。
+- **按 Tailnet 公平限速（QoS）** — RX 与 TX 方向独立调度，默认总预算 `100 Mbps`、自用/共享组权重 `8:2`，空闲带宽可互相借用，共享组内按 Tailnet 权重分配，且支持成员节点本地独立总上限。
+- **离线有限存活与在线秒级撤销** — 离线权限严格受多重绝对截止时间约束；在线撤销在 `derper` 应用新策略后立即断开既有连接。
+- **内置双语管理面板** — 支持**简体中文** / **English**（自动识别语言并支持原位切换）、跟随系统/浅色/深色主题、精细化角色权限（主控管理员 / 节点提供者 / 成员 / 节点本机管理员）、实时速率观测与独立 DERP/STUN 探测。
+- **浏览器本地策略合并工具** — 粘贴完整的 Tailscale JSON/HuJSON 策略即可在浏览器内存中自动合并 `derpMap`，完整保留注释、ACL 和 `null` 排除项，并自动处理 `900–999` 区域 ID 冲突。
+- **三种运行模式随时切换** — 支持**单节点（Standalone）**、**主控（Controller）**与**成员节点（Member node）**，可在面板中安全切换并封存/恢复主控数据。
+
+## 架构与模式
+
+```mermaid
+flowchart LR
+    TS["Tailscale API\n(只读 OAuth)"] -->|同步设备公钥| CTRL
+    ADMIN["Web 面板 / 管理入口\n(:3378 /manage/)"] --> CTRL["UniDERP 主控\n(SQLite + 加密凭据)"]
+    CTRL -->|HTTPS 控制流\n/cluster/v1/| NODE["成员节点 / 内置节点\n(本地策略缓存 + Watermark)"]
+    NODE -->|受保护本地 IPC| DERP["Patched derper\n(:3377 DERP / :3478 STUN)"]
+    CLIENTS["原版 Tailscale 客户端"] <-->|DERP + STUN| DERP
 ```
 
-固定部署可使用已发布镜像的 digest。源码及 CI 位于 [lsy223622/UniDERP](https://github.com/lsy223622/UniDERP)，各版本实际验证结果见 [Release](https://github.com/lsy223622/UniDERP/releases)。
+| 运行模式 | 角色定位 | 远程节点与跨账号共享 | 适用场景 |
+| --- | --- | --- | --- |
+| **单节点（Standalone）** | 主控 + 自动就绪的本机内置中继 | 禁用（所有者新建 Tailnet 时自动授予本机权限） | 单台服务器同时服务自己名下的多个独立 Tailnet |
+| **主控（Controller）** | 集群控制面 + 可选本机内置中继 | 完整支持远程节点注册与三步共享授权 | 多人或团队共建、统一管理多台 DERP 节点 |
+| **成员节点（Member node）** | 纯中继节点，接入已有主控 | 接入单个主控；保留独立的本机管理员与本地总限速 | 贡献一台节点服务器同时完全掌握本机控制权 |
 
-## 构建
+## 快速开始
 
-使用 Go 1.27.3 和固定的 `tailscale.com v1.102.3`。需要同时构建两个程序，原版 `derper` 不提供本项目的策略接口：
+> [!NOTE]
+> **前置条件（Linux/amd64 Docker 主机）：**
+> - 准备一个公网域名，并在宿主机 TCP `443` 上提供可信 TLS。
+> - 在主机和云厂商防火墙放行 UDP `3478`（IPv4 与 IPv6）用于 STUN。
+> - 主控需要能够访问 Tailscale OAuth/设备 API 及各成员节点域名（若成员节点使用私网测试 IP，需在主控配置中显式设置 `allowed_node_cidrs`）。
 
-```sh
-CGO_ENABLED=0 go build -trimpath -o uniderp ./cmd/uniderp
-go run ./scripts/build-derper -out derper
-UNIDERP_TEST_DERPER="$PWD/derper" go test ./...
-go vet ./...
-docker build --build-arg UNIDERP_VERSION=v2-local \
-  --build-arg UNIDERP_COMMIT="$(git rev-parse HEAD)" -t uniderp:v2-local .
-```
+### 1. 启动容器
 
-构建器核对上游版本、commit 和 module checksum，验证并应用[补丁](patches/tailscale/uniderp.patch)，再运行 patched 包测试。准备后的上游模块使用根模块的 Go 最低版本及所选 `golang.org/x/crypto`、`golang.org/x/net` 版本，`-prepare` 模式也相同。[release-manifest.yaml](release-manifest.yaml) 记录上游 commit、补丁摘要和基础镜像摘要。`uniderp version` 显示产品版本、commit、上游版本和 patch ID；未传入发布元数据的本地构建显示开发值。
-
-## 部署主控
-
-以下命令用于 Linux Docker 主机。准备公网域名和 TCP 443 上的可信 TLS，开放 UDP 3478 STUN。出站 HTTPS 需要访问 Tailscale OAuth/设备 API 和成员域名。节点域名通过 HTTPS 443 核验；使用私有地址需由部署者明确设置主控 `allowed_node_cidrs`。
+创建属于 UID/GID `10001` 的持久化 `data` 目录，并使用 [`docker-compose.example.yaml`](docker-compose.example.yaml) 启动：
 
 ```sh
 mkdir -p data
@@ -47,43 +70,19 @@ docker compose -f docker-compose.example.yaml pull
 docker compose -f docker-compose.example.yaml up -d
 ```
 
-[config.example.yaml](config.example.yaml) 启用主控，使用 `/data/controller.sqlite`、`/data/controller.key` 和 `/data/node`。镜像以 UID/GID 10001 运行，根文件系统只读，`/run/uniderp` 为私有 tmpfs。将整个 `/data` 持久化并允许该 UID 写入，保证密钥、SQLite WAL 和节点状态一起保留。admin socket 和 health 监听保持本地访问。
+官方镜像（`ghcr.io/lsy223622/uniderp:latest`）以非特权用户 `10001:10001` 运行在只读根文件系统上（Distroless 基础镜像，无 shell），仅将 `/run/uniderp` 挂载为私有 `tmpfs`。当 `/data` 为空时，UniDERP 会自动生成引导配置（`setup_required: true`）并开放管理服务等待初始化。
 
-打开 `https://你的主控域名/manage/`。尚未配置管理员时，页面会让你设置首个管理员的用户名、密码（12–72 字节）及确认密码，提交后自动登录。之后访问显示正常登录页。
+### 2. 配置反向代理
 
-管理网页支持简体中文和英文，默认跟随浏览器语言。登录前或账号菜单中可选择“自动 / 简体中文 / English”，选择会被记住。切换语言保留未保存输入、展开的菜单和进行中的操作；复制的命令和 DERP map 内容保持原样。
+将管理相关路径（`/manage/`、`/api/v1/`、`/cluster/v1/`）转发到端口 `3378`，其余流量转发到 `derper` 的 `3377` 端口。记得先把精确路径 `/manage` 重定向到 `/manage/`，避免落入 DERP 默认路由。
 
-空数据目录会自动生成首次设置配置，先开放管理服务，再由网页选择“单节点”“主控”或“成员节点”。填写本机域名、实际监听地址、公开端口和 TLS 模式，保存并应用；成员节点在“本机节点”页输入主控 HTTPS 地址和一次性注册码。主控管理员可在“本机节点”页注册内置 DERP 节点，仍需真实私钥和 HTTPS 域名证明。单节点会自动准备内置节点，本机节点所有者添加新的 Tailnet 时自动取得本机使用授权；注册或授权未完成时显示具体状态和重试入口。旧 YAML 没有 `mode` 时保留原主控/成员角色；显式 `mode: standalone`、`controller` 或 `member` 必须与 `controller.enabled` 一致。
-
-### 运行模式
-
-单节点运行主控及其内置 DERP 节点，导航与主控相同。远程节点注册和授权操作禁用，本机配置、账号、Tailnet 与带宽规则继续可用。自动授权只发生在本机节点所有者添加新的 Tailnet 时；重启、切换模式、刷新凭据不会恢复已撤销授权，也不会给已有 Tailnet 批量授权。
-
-完成首次设置后，通过“本机设置 → 切换运行模式”切换，普通保存与配置重载不能改变模式。仅选定的本机管理员可以操作；本机域名、端口、TLS 文件和限速保留。主控转为单节点或成员时先撤销远程权限。在线节点必须确认已应用空权限策略；离线节点需上线应用撤销，或有证据证明所有历史已发权限均已到期。旧节点可能缺少到期证据，必须重新上线确认。取消不会恢复已经撤销的权限。
-
-转为成员会将主控数据库和匹配密钥封存到本机状态目录，只保留选定的本机管理员作为活跃管理账号，并清除旧集群接入与策略缓存。成员转回主控或单节点默认建立新集群；需要原集群时明确选择“恢复封存主控”。恢复保留管理员当前密码，不复活旧会话、注册码或远程授权。切换期间管理入口继续可访问，进度与重试状态在重启后保留；激活完成后重新登录。
-
-“本机设置”由该主控或 DERP 节点自己的管理员操作：保存会持久化配置，应用会重启本机中继，管理服务和账号保持可用。成员与主控失联时仍能登录和退出；退出立即关闭本机中继连接、清除注册和许可缓存，保留节点私钥和本地限速。在线退出同时撤销主控上的旧授权；重新加入需新注册码、原私钥和新的共享同意。共享授权、主控总预算、owner/shared 权重和 Tailnet 规则在主控面板配置。本地总限速独立保存，RX/TX 各取它与主控预算中的较小值；0 表示不另设本地上限。高于本地限制的策略正常应用，不覆写本地配置或改写原始策略缓存；页面分别显示已接收预算与实际调度预算。
-
-自动化部署也可以通过本地 admin socket 初始化：用受保护的编辑器或 secret 工具创建 `/data/admin-password`，写入 12–72 字节密码，仅允许 UID 10001 读取。不要把内容写进命令参数或日志。初始化后删除临时文件：
-
-```sh
-docker exec uniderp uniderp controller init \
-  --username admin --password-file /data/admin-password
-```
-
-管理导航包含独立概览以及主控、节点、Tailnet 三组，按部署角色和账号权限显示页面，空分组隐藏。“我的账号”和“账号管理”由左下角账号菜单打开；菜单可选择系统、浅色或深色外观，选择保存在当前浏览器。主控管理员管理集群、账号及主控内置节点；节点提供者管理自己的节点与 Tailnet；成员管理自己的 Tailnet 和节点使用授权。独立 DERP 节点的管理员只管理本机。主控管理员在账号管理选择节点提供者或成员，角色变更使旧会话失效；仍拥有节点的账号不能降级为成员。升级时已有节点的普通账号自动归为节点提供者，保留资源、密码和会话。平台密码与 Tailnet 凭据独立；Tailnet API 故障不会阻止平台登录。
-
-### TLS 与代理
-
-`tls_mode: external` 由反向代理终止 TLS，derper 接收 HTTP。`tls_mode: passthrough` 由 derper 自己终止 TLS 并加载证书，客户端可直连，或通过透传 TLS 的 TCP 代理连接。这里的 passthrough 指上游代理将 TLS 传给 derper。
-
-external 示例将 DERP HTTP 发布到 `127.0.0.1:3377`，独立管理 HTTP 发布到 `127.0.0.1:3378`。已有配置需加上 `server.management.listen: ":3378"`；首次设置配置已启用它。主机反代负责 HTTPS、HTTP/1.1 upgrade 和控制长连接。管理路径直接转发到 3378，保证初始设置以及中继停止时网页仍可使用。应用只在 `/manage/` 提供管理页面，因此先将精确路径 `/manage` 重定向到 `/manage/`，避免它落入 DERP 默认路由。已有 Nginx TLS server 可采用：
+Nginx 配置片段（放入你已有的 HTTPS `server {}` 块中）：
 
 ```nginx
 location = /manage {
     return 301 /manage/;
 }
+
 location ~ ^/(manage|api/v1|cluster/v1)/ {
     proxy_pass http://127.0.0.1:3378;
     proxy_http_version 1.1;
@@ -92,6 +91,7 @@ location ~ ^/(manage|api/v1|cluster/v1)/ {
     proxy_request_buffering off;
     proxy_read_timeout 3600s;
 }
+
 location / {
     proxy_pass http://127.0.0.1:3377;
     proxy_http_version 1.1;
@@ -104,11 +104,100 @@ location / {
 }
 ```
 
-代理仍需有效证书与 DNS。代理若运行在另一容器，应建立私有后端网络；另一容器的 loopback 不等于主机地址。STUN 直接使用 UDP 3478，不走 HTTP 代理。
+> [!TIP]
+> 管理服务（`:3378`）与中继数据面（`:3377`）刻意拆开监听，这样在尚未完成初始设置或重启 `derper` 期间，管理网页依然可以正常访问。如果你的反向代理运行在另一个容器内，请让它们加入同一个 Docker 私有网络，不要直接写 `127.0.0.1`。STUN 直接走 UDP `3478`，不经过 HTTP 反代。
 
-直连 TLS 或 TCP passthrough 部署也应另外准备转发到 3378 的 HTTPS 管理入口；只依赖中继 TLS 端口会在中继停止时无法修复。节点公共域名的 `/cluster/v1/domain-challenge/` 仍需从 HTTPS 443 可达。管理监听为 HTTP，仅通过可信 HTTPS 反代或私有后端网络暴露。网页可校验并上传手动 PEM 证书链和私钥，完整保存到数据目录，应用配置后由中继加载；宿主机 DNS、端口发布和反代证书仍由部署者配置。
+### 3. 在网页完成初始化设置
 
-直接使用 Let's Encrypt TLS 时，采用 [docker-compose.letsencrypt.example.yaml](docker-compose.letsencrypt.example.yaml)，并设置：
+浏览器访问 `https://你的域名/manage/`：
+
+1. 设置首位管理员账号与密码（12–72 字节），提交后自动登录。
+2. 选择当前实例的角色：**单节点**、**主控** 或 **成员节点**。
+3. 填写本机公网域名、监听地址、公开 DERP/STUN 端口和 TLS 模式，点击**保存**并**应用**。
+
+<details>
+<summary>无交互 / 自动化 CLI 初始化（跳过网页首次创建管理员）</summary>
+
+创建一个仅 UID `10001` 可读的临时文件 `/data/admin-password`（切勿把密码写进命令行参数或日志），通过本地 admin socket 初始化后立即删除该文件：
+
+```sh
+docker exec uniderp uniderp controller init \
+  --username admin --password-file /data/admin-password
+rm -f data/admin-password
+```
+
+</details>
+
+### 4. 绑定 Tailnet 并更新 DERP map
+
+1. 打开**我的 Tailnet → 绑定 Tailnet**。
+2. 填入 Tailscale **General Settings** 中的规范 `T...` Tailnet ID，以及仅授予 `devices:core:read` 权限的专用 OAuth client secret（[Tailscale OAuth 文档](https://tailscale.com/docs/features/oauth-clients)）。UniDERP 会自动从 secret 提取 client ID。
+3. 点击 Tailnet 下的**显示 DERP map**：
+   - 复制或下载生成的 `derpMap` JSON，**或者**
+   - 展开**合并到 Tailscale 配置**，粘贴你完整的 JSON/HuJSON 策略原文，按需勾选默认/自定义 DERP 选项，生成并复制完整配置后到 Tailscale 管理控制台审阅保存（[自定义 DERP 文档](https://tailscale.com/docs/reference/derp-servers/custom-derp-servers)）。
+
+策略合并全程只在你的浏览器内存中运行，UniDERP 不会、也无权自动修改你在 Tailscale 的配置。
+
+## 成员节点与共享流程
+
+### 加入成员节点
+
+主控与成员节点可共用同一份 [`docker-compose.example.yaml`](docker-compose.example.yaml)（或参考 [`config.node.example.yaml`](config.node.example.yaml) 编写 `./data/config.yaml`），每台主机保持各自的 `/data` 目录即可。
+
+1. 在主控面板的**我的节点 → 添加 DERP 节点**中填入成员节点的精确公网域名，生成有效期 **30 分钟**的一次性注册码。
+2. 在成员节点主机上，通过网页**本机节点**页面填入主控 HTTPS 地址与注册码加入，或写入受保护的临时文件后用 CLI 注册：
+   ```sh
+   docker exec uniderp-node uniderp node enroll \
+     --controller https://control.example.com --code-file /data/enrollment-code
+   rm -f data/enrollment-code
+   ```
+
+注册过程会同时验证节点的持久 Ed25519 私钥（`/data/node/node.key`）以及主控对其公网 HTTPS `443` 域名控制权（`/cluster/v1/domain-challenge/`）的校验。主控内置中继遵循相同的注册机制（在**单节点**模式下会自动完成准备）。
+
+### 跨 Tailnet 共享授权
+
+- **自己的 Tailnet → 自己的节点：** 选择后直接生效（单节点模式下新绑定的自有 Tailnet 会自动授予本机节点权限）。
+- **第三方 Tailnet → 其他提供者的节点：**
+  1. 使用方在**节点列表**发起**申请使用**。
+  2. 节点提供者在**收到的使用申请**中点击**批准使用**。
+  3. 使用方在**节点使用授权**中点击**确认使用**，之后设备公钥才会被放行。
+
+> [!NOTE]
+> DERP map 只负责让客户端发现节点。即使一份旧的 DERP map 仍留在 Tailscale 配置里，一旦在 UniDERP 中撤销了授权，中继就会拒绝对应设备接入。
+
+## 带宽调度与有效期
+
+### 按 Tailnet 公平限速（QoS）
+
+- **自用 / 共享组划分：** 提供者可配置总载荷预算（默认 `100 Mbps`）和自用/共享组权重（默认 `8:2`）。双方持续竞争时约按 80% / 20% 分配，任一方空闲时对方可借用闲置带宽。
+- **权重公平性：** 共享组内的多个 Tailnet 按各自权重分配份额，多台设备或并发连接不会放大权重。支持可选的共享组或单 Tailnet 硬上限限制借用；修改规则即时下发，无需重新确认共享授权。
+- **RX / TX 独立计量：** 上行与下行采用各自独立的字节调度器，按中继载荷字节计量（不含传输层/TLS 开销），两者互不抢占预算。
+- **成员本地独立限速：** 成员本机管理员可单独设置 `max_budget_bps`（`0` 为不另加限制）。各方向实际调度上限取 `min(主控预算, 本地限速)`；主控下发更高预算时策略仍可正常应用，不会覆写本地限速或篡改原始缓存策略。
+
+### 过期时间与在线撤销
+
+- **离线有限存活：** 任意设备权限会在以下四个时间点中**最早到达的一个**自动失效：
+  1. **身份缓存保留期**（默认 `24 小时`，仅在完整 OAuth 同步成功后刷新，失败或部分刷新不续期）
+  2. **主控联系保留期**（默认 `24 小时`，仅在真实心跳成功后刷新）
+  3. **显式授权截止时间**（若设置）
+  4. **Tailscale 设备密钥过期时间**
+- **在线撤销：** 面板会分别展示主控 `desired`、节点 `received` 和子进程 `applied` 的策略版本。`derper` 上报应用撤销策略后，既有活跃 DERP 连接会被立即关闭。
+
+## TLS 与反向代理
+
+| 部署方式 | `tls_mode` | `cert_mode` | 适用说明 |
+| --- | --- | --- | --- |
+| **反向代理终止 TLS** *(推荐)* | `external` | `none` | Nginx / Caddy / OpenResty 处理公网 HTTPS，`derper` 仅在本地明文监听（`127.0.0.1:3377`）。 |
+| **直连 Let's Encrypt** | `passthrough` | `letsencrypt` | `derper` 直接在 `:443` 终止 TLS（参考 [`docker-compose.letsencrypt.example.yaml`](docker-compose.letsencrypt.example.yaml)，需 `NET_BIND_SERVICE` 权限）。 |
+| **手动 PEM 证书** | `passthrough` | `manual` | `derper` 加载本地 PEM 证书链与私钥（支持网页上传），可配合非 `443` 端口映射。 |
+
+> [!IMPORTANT]
+> 即使采用 `passthrough` 直连 TLS，仍需保留一个转发到 `:3378` 的 HTTPS 管理反代入口，否则 `derper` 停止或证书失效时你将无法打开管理面板；同时确保公网 HTTPS `443` 上的 `/cluster/v1/domain-challenge/` 可达。
+
+<details>
+<summary>直连 Let's Encrypt 配置（独立主机 & 已有 HTTP 反代之后）</summary>
+
+在 `config.yaml` 中配置 `server.derp`：
 
 ```yaml
 server:
@@ -121,102 +210,131 @@ server:
     cert_dir: /data/certs
 ```
 
-该示例公开 TCP 80/443，授予 `NET_BIND_SERVICE`。实际签发和生产代理仍需在部署环境验证。
+- **独立公网主机：** 放行并映射 TCP `80` 和 `443`（可直接使用 [`docker-compose.letsencrypt.example.yaml`](docker-compose.letsencrypt.example.yaml)）。
+- **已有终止 TLS 的 HTTP 反代：** TLS-ALPN 无法穿过终止 TLS 的反代，请把该域名的 `/.well-known/acme-challenge/` 转发到 `derper` 内部 HTTP `80` 端口（可仅映射至回环地址），通过 [HTTP-01 验证](https://letsencrypt.org/docs/challenge-types/#http-01-challenge)签发证书。
+- 首次签发在启动就绪检查阶段预留了约 2 分钟窗口。备份和迁移时请完整保留 `cert_dir`（包含 ACME 账号私钥）。
 
-已有 HTTP 反代终止公网 TLS 时，把此域名的 `/.well-known/acme-challenge/` 请求转发到 derper 内部 HTTP 80 端口，让 [HTTP-01 验证](https://letsencrypt.org/docs/challenge-types/#http-01-challenge) 能到达处理器；终止 TLS 的反代无法把 TLS-ALPN 验证传给后端。在共用宿主机上，可将 HTTP listener 仅映射到回环端口，只修改中继域名的 challenge location。DERP 的容器内 TLS listener 仍设为 443，并保留后端证书与 SNI 的正常验证。首次签发可能比普通就绪探测更久，自动模式为启动留出约两分钟。重启与备份时保留整个 `cert_dir`，包括 ACME 账号密钥。
+</details>
 
-使用已有证书时设置 `cert_mode: manual`。在 `cert_dir` 中提供 PEM 格式的 `relay.example.com.crt`（站点证书及所需中间证书链）和匹配的 `relay.example.com.key`；证书必须覆盖 `server.hostname`。目录允许 UID 10001 访问，私钥仅允许该服务身份读取。手动证书在 derper 启动时加载，更换后需重启节点。
+<details>
+<summary>手动证书、非 443 端口映射与 Nginx HTTPS 回源配置</summary>
 
-手动 TLS 可使用非 443 后端端口：
+1. 可直接在网页**本机设置**上传 PEM 证书链和私钥，或在 `cert_dir` 下放置与域名同名的 `<hostname>.crt`（含完整中间链）和 `<hostname>.key`（如 `relay.example.com.crt` / `relay.example.com.key`），权限仅允许 UID `10001` 读取。
+2. 如需使用非 `443` 端口（例如宿主机 `3489` 映射容器 `3377`）：
+   ```yaml
+   server:
+     hostname: relay.example.com
+     derp:
+       listen: ":3377"
+       stun_listen: ":3478"
+       tls_mode: passthrough
+       cert_mode: manual
+       cert_dir: /data/certs
+   ```
+   记得在控制台修改该节点资源的**公开 DERP TCP 端口**（及 STUN UDP 端口）并重新导出 Tailnet DERP map；同时保留 HTTPS `443` 用于主控域名核验。
+3. 本机回环验证 SNI 与证书链：
+   ```sh
+   curl --resolve relay.example.com:3489:127.0.0.1 \
+     https://relay.example.com:3489/derp/probe
+   ```
+4. 若 Nginx 终止公网 TLS 后再走 HTTPS 回源到 `passthrough` 后端，务必开启后端 SNI 与证书链校验（Nginx 默认不发 SNI、不校验证书且校验深度仅为 `1`）：
+   ```nginx
+   proxy_pass https://127.0.0.1:3489;
+   proxy_ssl_server_name on;
+   proxy_ssl_name relay.example.com;
+   proxy_ssl_verify on;
+   proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+   proxy_ssl_verify_depth 3;
+   ```
 
-```yaml
-server:
-  hostname: relay.example.com
-  derp:
-    listen: ":3377"
-    stun_listen: ":3478"
-    tls_mode: passthrough
-    cert_mode: manual
-    cert_dir: /data/certs
-```
+</details>
 
-例如将主机 TCP 3489 映射到容器 TCP 3377，就能在 3489 上提供直连 TLS。在管理页面把该节点资源的公开 DERP TCP 端口设为 3489；公开 STUN UDP 端口单独配置。两项默认 443/3478，表示宿主机映射或代理入口，不是容器 listener；导出 map 和独立探测均使用已保存的值。所有者和管理员可修改，共享者只读。修改后需重新导出并更新各尾网的 map。主控仍通过公网 HTTPS 443 验证节点域名，因此该入口也要可达。主机和云防火墙都需放行映射后的端口，并服务 DNS 公布的各地址族。Let's Encrypt 模式要求配置中的 DERP listener 使用 443，并保证 ACME 入口可达，不能只改端口就沿用该模式。
+## 日常运维与 CLI
 
-手动 TLS 要求握手 SNI 与 `server.hostname` 匹配。检查回环后端时，可保留域名和正常证书验证：
+### CLI 命令速查
 
-```sh
-curl --resolve relay.example.com:3489:127.0.0.1 \
-  https://relay.example.com:3489/derp/probe
-```
+所有管理子命令默认通过本地 Unix socket（`/run/uniderp/admin.sock`，可用 `--socket <路径>` 覆盖）与运行中的守护进程通信：
 
-HTTP 反代也可以终止公网 TLS，再与 passthrough 后端建立另一条 TLS 连接；这与 TCP 代理原样透传 TLS 不同。在前面的 Nginx location 中替换 HTTP `proxy_pass`，并加入：
+| 命令 | 用途说明 |
+| --- | --- |
+| `uniderp version` | 查看 UniDERP 版本、Git commit、锁定的 Tailscale 版本及补丁 ID |
+| `uniderp serve [--config path] [--derper binary]` | 启动守护进程（容器默认入口） |
+| `uniderp controller init --username NAME --password-file PATH` | 通过受保护密码文件初始化首个管理员 |
+| `uniderp controller recover --user-id ID --password-file PATH` | 本地重置被锁定的管理员密码 |
+| `uniderp node enroll --controller URL --code-file PATH` | 通过一次性注册码文件加入主控集群 |
+| `uniderp config reload` | 热重载 `config.yaml`（监听地址、TLS、域名变更仍需重启） |
+| `uniderp derp restart` | 重启托管的 `derper` 子进程 |
 
-```nginx
-proxy_pass https://127.0.0.1:3489;
-proxy_ssl_server_name on;
-proxy_ssl_name relay.example.com;
-proxy_ssl_verify on;
-proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
-proxy_ssl_verify_depth 3;
-```
-
-CA bundle 路径必须存在于代理所在的容器或主机。Nginx 默认不发送后端 SNI、不验证后端证书，验证深度默认是 1；有效但较长的证书链可能报 `certificate chain too long`。应根据实际证书链设置足够的深度，示例使用 3，保留证书验证。`proxy_ssl_*` 仅用于 HTTPS 后端；external 的 HTTP 后端不需要这些设置。参见 [Nginx 后端 TLS 指令](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_ssl_verify_depth)。
-
-## 加入成员中继
-
-在成员主机将 [config.node.example.yaml](config.node.example.yaml) 复制到 `data/config.yaml`，设置 `node.controller_url` 为主控 HTTPS origin，`server.hostname` 为成员自己的公网域名。按主控相同方式设置 `data` 的 UID 10001 和严格权限，再启动统一的 [docker-compose.example.yaml](docker-compose.example.yaml)。主控和成员部署共用此 Compose 文件，每台主机使用自己的 `data` 目录。成员 TLS/代理和 STUN 按上文配置；同机部署时调整容器名和端口。
-
-节点提供者在“我的节点”中为准确域名创建资源，取得有效 30 分钟的一次性注册码。在成员主机写入受保护的 `/data/enrollment-code`：
-
-```sh
-docker exec uniderp-node uniderp node enroll \
-  --controller https://control.example.com --code-file /data/enrollment-code
-```
-
-成功后删除临时文件。注册同时验证节点私钥持有和 HTTPS 域名控制权。持久保留 `/data/node/node.key`、注册记录与策略状态。注册主控本机中继时，同样先创建资源，再在 `uniderp` 容器执行该命令，使用其自身主控 HTTPS origin。管理员身份不会自动取得中继权限。
-
-## 绑定尾网与共享授权
-
-1. 在“我的 Tailnet”输入 Tailscale General 设置中的规范 `T...` Tailnet ID，以及只配置 `devices:core:read` 的 OAuth client secret。UniDERP 从 secret 自动提取 client ID，请求该只读 scope 并同步设备公钥。成功读取不能证明原始 OAuth client 没有其他权限，所有者需检查原始配置。参见 [Tailscale OAuth clients](https://tailscale.com/docs/features/oauth-clients) 和 [trust credential scopes](https://tailscale.com/docs/reference/trust-credentials)。
-2. 在“节点列表”为自己的 Tailnet 申请使用 DERP 节点。提供者在“收到的使用申请”批准后，申请人在“节点使用授权”确认生效；未确认不能放行设备。自己的 Tailnet 使用自己的节点直接生效。
-3. 在“我的 Tailnet → 显示 DERP map”复制、下载 map，或展开“合并到 Tailscale 配置”。粘贴当前完整的 JSON/HuJSON 策略，选择默认、自定义 DERP 选项，生成并复制完整结果，再到 Tailscale 检查并保存。工具仅在浏览器内处理策略，保留无关字段原文与注释；新增区域编号冲突时在 900–999 范围内自动顺延。替换自定义区域时仍保留 `null` 排除项和范围外的显式覆盖。UniDERP 不自动更新 Tailscale 策略。参见 [自定义 DERP 服务器](https://tailscale.com/docs/reference/derp-servers/custom-derp-servers)。
-
-map 公布仍有效的授权资源，使用各资源保存的公开 DERP TCP 和 STUN UDP 端口，默认分别为 443 和 3478。发现与授权分开：旧 map 条目不会赋予设备公钥权限。标准协议面向原版客户端，但本地 DERP library 测试不能替代真实尾网中的原版应用验证。
-
-## 带宽与失效期限
-
-提供者设置载荷预算和 owner/shared 权重，初始为 100 Mbps、8:2。持续争用时 owner 组约占 80%，shared 组约占 20%；空闲容量可借用。shared 内按各 tailnet 权重分配，不因设备或连接数量增加份额。可选的组/尾网上限限制借用。修改规则无需重新确认共享授权。
-
-RX、TX 分别调度字节、分别使用预算。统计为中继载荷，不含传输开销；不能把 RX+TX 合计视为一个预算。包长、burst 和采样窗口会影响短期读数。这不是宿主机总带宽预留或公网吞吐保证。
-
-设备的有效期限取身份保留期、主控联系保留期、显式 grant 到期和真实设备 key 到期中的最早值。身份期限从最后一次完整成功 API 刷新计算，失败或部分刷新不续期；控制期限从最后一次成功主控 heartbeat 计算。两项初始设置均为 24 小时，管理员可调整。已经缓存的绝对期限不会因失联或重启而重新计时。
-
-在线撤销在节点应用新策略后关闭既有连接。界面分别显示主控 desired、节点 received、derper applied；收到版本不等于 applied ACK。离线中继只能使用到原缓存期限，主控删除资源无法立即通知离线进程。
-
-## 运维与恢复
-
-管理页区分 heartbeat/应用状态、设备与授权期限、区间流量速率以及独立 DERP/STUN 探测。探测有自己的观察时间，不能证明所有客户端路径。共享者仅查看自己尾网用量，提供者和平台管理员有更广的资源视图。事件与审计按相关资源过滤，管理员代操作记录真实 actor。
-
-删除服务器或改域名前先暂停。在线节点必须先 ACK 空策略。改域名保留节点身份，需重新证明 HTTPS 域名控制权，并保持暂停直到显式启用。同时更新该中继的 hostname 配置、DNS 和 TLS/代理；listener/TLS/hostname 修改在 config reload 后还需重启 daemon。保持已注册节点使用的主控 origin 可访问，修改中继域名不会迁移主控 origin。节点身份被复制时，先停止重复进程，再在管理页恢复实例。新的节点进程在续期会话前等待完整的 90 秒旧实例租约窗口，因为主控已提交的心跳租约可能晚于节点最后落盘的截止时间；缓存策略保留原绝对期限。不要靠删除密钥绕过冲突。
+常用 Docker 运维命令与本机健康检查端点（`127.0.0.1:9090` → `/health/live`、`/health/ready`、`/health/startup`）：
 
 ```sh
+docker run --rm --entrypoint /usr/local/bin/uniderp ghcr.io/lsy223622/uniderp:latest version
 docker exec uniderp uniderp config reload
 docker exec uniderp uniderp derp restart
 docker stop --time 30 uniderp
 ```
 
-停服务后备份配置及整个持久目录，或使用包含 WAL 一致性的 SQLite 备份。主控数据库必须与 `controller.key` 配套，同时保留节点私钥/注册、策略及 `.watermark`、derper 持久身份和证书。缺少对应加密密钥无法恢复 OAuth 密文。排障前先保留这些文件，不要换空库或删除节点状态。本地管理员恢复通过受保护的 admin socket 执行 `controller recover --user-id ID --password-file PATH`。
+### 备份与恢复
 
-## 从 v1 迁移
+> [!IMPORTANT]
+> 请在停机后（或使用包含 WAL 的一致性 SQLite 快照）**完整打包整个 `/data` 目录**：
+> - `config.yaml`
+> - `controller.sqlite` **及配套的 `controller.key`**（缺密钥无法解密已保存的 OAuth 凭据）
+> - `/data/node/`（`node.key`、注册记录、策略缓存、`.watermark` 与 derper 身份密钥）
+> - `certs/`（手动证书或 ACME 证书及账号密钥）
+>
+> 遇到故障或冲突时切勿擅自删除节点私钥或换空数据库。
 
-停止旧 MultiDERP/UniDERP，备份完整配置、数据目录和准确镜像/版本。创建独立 v2 数据目录及 `version: 2` 配置，初始化账号，重新提交只读 OAuth 凭据，注册中继域名，重建申请/批准/确认。导出并检查新 DERP map 后再更新各尾网 policy。
+<details>
+<summary>切换实例运行模式（单节点 / 主控 / 成员节点）</summary>
 
-version 1 配置会以明确迁移错误停止。旧 verifier state 不能转换为 OAuth secret 或共享授权，也不会自动删除。回退时停止 v2，恢复旧镜像及原配置/数据，并审核恢复 policy。不要让旧程序打开 v2 SQLite 数据库。
+完成首次设置后，只能由选定的本机管理员在**本机设置 → 切换运行模式**中切换（普通配置保存或 `config reload` 无法改变模式）：
 
-## 发布与验证边界
+- **主控 → 单节点 / 成员节点：** 会先撤销所有远程授权，直到在线节点确认已应用空策略、或离线节点的历史已发许可被证明全部到期；取消切换不会恢复已撤销的授权。
+- **转为成员节点：** 将主控数据库与配套密钥加密封存到状态目录，仅保留选定的本机管理员账号。
+- **成员节点 → 主控 / 单节点：** 默认建立全新集群；如需找回原集群，可显式选择**恢复本机封存的集群**（保留当前管理员密码，旧登录会话、注册码与已撤销授权保持失效）。
+- 所有切换均保留本机域名、端口、TLS 配置与本地带宽上限。
 
-CI 构建 patched derper 后运行集成测试，分别对 patched 上游转发和主控/集群运行 Linux race 检查。本地已有权限 API/浏览器流程、可信本地 TLS/STUN、DERP library 转发/撤销、确定性和受控字节调度、真实 Linux race 证据。公网 DNS、真实 OAuth、原版应用和 WAN 行为仍是独立验收项。
+</details>
 
-镜像 workflow 接受稳定 `vX.Y.Z` 和 `v2.0.0-rc.3` 等预发布 tag。预发布只生成明确版本的镜像 tag，不更新 `latest`；稳定 tag 仅更新新 `ghcr.io/lsy223622/uniderp` 包的 `latest`。旧 MultiDERP tags 与 `ghcr.io/lsy223622/multiderp` 包单独保留，供 v1 部署与回退使用。
+<details>
+<summary>更换域名、成员退群与节点身份冲突处理</summary>
 
-UniDERP 使用 [GNU GPL v3](LICENSE)。信任边界与漏洞报告见 [SECURITY.md](SECURITY.md)，patched 上游许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，发布历史见 [CHANGELOG.md](CHANGELOG.md)。
+- **更换节点域名或删除节点：** 先在控制台暂停节点，等待在线节点确认应用空策略后再执行。更换域名会保留原有 Ed25519 节点身份，并要求重新通过 HTTPS `443` 域名校验，完成后保持暂停直至手动重新启用。
+- **成员主动退出集群：** 即使主控已失联，成员管理员依然可以在**本机设置**里退出。退出会关闭既有 DERP 连接并清除注册信息与策略缓存，同时保留 `node.key` 和本地总限速。
+- **节点身份冲突恢复：** 严禁两个运行中的进程共用同一个 `node.key`。若发生密钥复制，请先停止多余副本，再在主控页面选择保留的实例恢复。重启中的节点最多可能需要等待完整的 90 秒旧心跳租约窗口后才能续期会话。
+
+</details>
+
+<details>
+<summary>从 v1（MultiDERP）迁移</summary>
+
+UniDERP v2 会直接拒绝加载 `version: 1` 配置并报错提示迁移，且旧版 `tsnet` verifier 状态无法转换为 v2 的 OAuth 凭据或共享授权。
+
+1. 停止旧版 MultiDERP/UniDERP，完整备份原配置、数据目录及准确镜像版本（v1 历史镜像保留在 `ghcr.io/lsy223622/multiderp`）。
+2. 为 v2 创建独立的 `/data` 目录和 `version: 2` 配置文件（参考 [`config.example.yaml`](config.example.yaml) / [`config.node.example.yaml`](config.node.example.yaml)）。
+3. 重新初始化平台账号、录入 `devices:core:read` 只读 OAuth 凭据、注册节点、重建共享授权，并更新各 Tailnet 的 DERP map。
+
+</details>
+
+## 从源码构建
+
+UniDERP 使用 **Go 1.27.3**，需要同时编译主程序与基于固定版本 `tailscale.com v1.102.3` 打补丁后的 `derper`：
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o uniderp ./cmd/uniderp
+go run ./scripts/build-derper -out derper
+UNIDERP_TEST_DERPER="$PWD/derper" go test ./...
+go vet ./...
+node --test scripts/test-ui-i18n.cjs scripts/test-derp-policy.cjs scripts/test-derp-policy-ui.cjs
+docker build --build-arg UNIDERP_VERSION=v2-local \
+  --build-arg UNIDERP_COMMIT="$(git rev-parse HEAD)" -t uniderp:v2-local .
+```
+
+[`scripts/build-derper`](scripts/build-derper/main.go) 会自动核验上游版本、commit、module checksum 与 [`patches/tailscale/uniderp.patch`](patches/tailscale/uniderp.patch) 的 SHA-256 摘要，同步 `golang.org/x/crypto` 与 `golang.org/x/net` 版本，并在编译前运行补丁包的单元测试。相关固定版本和基础镜像摘要统一记录在 [`release-manifest.yaml`](release-manifest.yaml)。
+
+## 平台支持与开源协议
+
+- **容器镜像：** 目前发布于 `ghcr.io/lsy223622/uniderp`（仅 `linux/amd64`）。稳定版 tag（`vX.Y.Z`）会同步更新 `:latest`，预发布 tag（如 `v2.0.0-rc.3`）不会更新 `:latest`；生产环境建议固定使用镜像 digest。
+- **其他平台：** CI 包含 `windows/amd64` 编译检查，目前暂不提供 Windows 发行压缩包或 `linux/arm64` 镜像。
+- **许可与文档：** [GNU GPL v3](LICENSE) · [安全说明](SECURITY.md) · [第三方声明](THIRD_PARTY_NOTICES.md) · [更新日志](CHANGELOG.md)
