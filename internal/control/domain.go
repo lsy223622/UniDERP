@@ -90,15 +90,23 @@ func newDomainVerifier(allowed []netip.Prefix) *domainVerifier {
 	return &domainVerifier{allowedCIDRs: append([]netip.Prefix(nil), allowed...), lookup: net.DefaultResolver.LookupNetIP, dial: dialer.DialContext}
 }
 
-var restrictedNodeRanges = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("fec0::/10"),
-}
+var (
+	nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
+	ipv4FutureUsePrefix  = netip.MustParsePrefix("240.0.0.0/4")
+	restrictedNodeRanges = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
+		ipv4FutureUsePrefix, netip.MustParsePrefix("100::/64"), nat64WellKnownPrefix, netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("fec0::/10"),
+	}
+)
 
 func (v *domainVerifier) allowed(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip == netip.MustParseAddr("100.100.100.200") || ip == netip.MustParseAddr("fd00:ec2::254") {
+		return false
+	}
+	if nat64WellKnownPrefix.Contains(ip) || ipv4FutureUsePrefix.Contains(ip) {
 		return false
 	}
 	restricted := ip.IsPrivate()
@@ -148,8 +156,10 @@ func (v *domainVerifier) dialDomainPort(ctx context.Context, network, address, e
 	if err != nil {
 		return nil, err
 	}
-	for _, ip := range ips {
-		conn, err := v.dial(ctx, "tcp", net.JoinHostPort(ip.String(), port))
+	for i, ip := range ips {
+		attemptCtx, cancel := perIPContext(ctx, len(ips)-i)
+		conn, err := v.dial(attemptCtx, "tcp", net.JoinHostPort(ip.String(), port))
+		cancel()
 		if err != nil {
 			continue
 		}
@@ -162,4 +172,23 @@ func (v *domainVerifier) dialDomainPort(ctx context.Context, network, address, e
 		return conn, nil
 	}
 	return nil, errors.New("node domain connection failed")
+}
+
+func perIPContext(ctx context.Context, remainingIPs int) (context.Context, context.CancelFunc) {
+	if remainingIPs <= 1 {
+		return context.WithCancel(ctx)
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return context.WithCancel(ctx)
+	}
+	budget := max(remaining/time.Duration(remainingIPs), time.Second)
+	if budget > remaining {
+		budget = remaining
+	}
+	return context.WithTimeout(ctx, budget)
 }

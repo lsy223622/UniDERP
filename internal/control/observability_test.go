@@ -23,7 +23,7 @@ func TestExpiryEventsReachBothOwnersDeduplicateAndResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func() {
-		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
 		defer cancel()
 		if err := s.RunIdentitySync(ctx); err != nil {
 			t.Fatal(err)

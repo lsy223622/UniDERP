@@ -235,7 +235,9 @@ func (s *Store) newNodeChallenge(ctx context.Context, tx *sql.Tx, purpose, id, d
 		return cluster.NodeChallenge{}, err
 	}
 	if count >= 8 {
-		return cluster.NodeChallenge{}, ErrConflict
+		if _, err := tx.ExecContext(ctx, `DELETE FROM node_challenges WHERE nonce_hash IN (SELECT nonce_hash FROM node_challenges WHERE node_id=? ORDER BY expires_at ASC, rowid ASC LIMIT ?)`, id, count-7); err != nil {
+			return cluster.NodeChallenge{}, err
+		}
 	}
 	_, err := tx.ExecContext(ctx, "INSERT INTO node_challenges(nonce_hash,node_id,payload,expires_at) VALUES(?,?,?,?)", tokenHash(c.Nonce), id, c.SigningBytes(), c.ExpiresAt.Unix())
 	return c, err

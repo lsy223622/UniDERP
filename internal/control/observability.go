@@ -103,6 +103,7 @@ func saveNodeReport(ctx context.Context, tx *sql.Tx, session cluster.NodeSession
 		return ErrInvalid
 	}
 	seen := map[string]bool{}
+	filtered := make([]cluster.TailnetTraffic, 0, len(report.Traffic))
 	for _, traffic := range report.Traffic {
 		if traffic.TailnetID == "" || seen[traffic.TailnetID] {
 			return ErrInvalid
@@ -113,9 +114,14 @@ func saveNodeReport(ctx context.Context, tx *sql.Tx, session cluster.NodeSession
 			return err
 		}
 		if count == 0 {
+			if report.Revision < desired {
+				continue
+			}
 			return ErrInvalid
 		}
+		filtered = append(filtered, traffic)
 	}
+	report.Traffic = filtered
 	var instance string
 	var previous []byte
 	err := tx.QueryRowContext(ctx, "SELECT report_instance,report_json FROM node_observations WHERE node_id=?", session.NodeID).Scan(&instance, &previous)
@@ -196,7 +202,7 @@ func (s *Store) NodeStatus(ctx context.Context, actor Actor, id string) (NodeSta
 	owner := RequireOwner(actor, n.OwnerID) == nil
 	if !owner {
 		var count int
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM grants g JOIN tailnets t ON t.id=g.tailnet_id WHERE g.node_id=? AND t.owner_id=? AND g.state IN ('requested','owner_approved','active')", id, actor.ID).Scan(&count); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM grants g JOIN tailnets t ON t.id=g.tailnet_id WHERE g.node_id=? AND t.owner_id=? AND g.state IN ('owner_approved','active') AND (g.explicit_until=0 OR g.explicit_until>?)", id, actor.ID, s.now().Unix()).Scan(&count); err != nil {
 			return state, err
 		}
 		if count == 0 {

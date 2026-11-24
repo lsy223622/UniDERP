@@ -1,6 +1,7 @@
 package control
 
 import (
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -179,6 +181,10 @@ func newHTTPHandler(s *Store) *httpHandler {
 			httpError(w, ErrInvalid)
 			return
 		}
+		if r.PathValue("id") == actor.ID && !*body.Enabled {
+			httpError(w, ErrConflict)
+			return
+		}
 		if err := s.SetUserEnabled(r.Context(), actor, r.PathValue("id"), *body.Enabled); err != nil {
 			httpError(w, err)
 			return
@@ -263,11 +269,24 @@ func (h *httpHandler) login(w http.ResponseWriter, r *http.Request) {
 			httpError(w, ErrForbidden)
 			return
 		}
+	} else {
+		if ct := r.Header.Get("Content-Type"); ct != "" {
+			mediaType, _, err := mime.ParseMediaType(ct)
+			if err != nil || mediaType != "application/json" {
+				httpError(w, ErrForbidden)
+				return
+			}
+		}
+		if origin := r.Header.Get("Origin"); origin != "" && origin != "https://"+r.Host && origin != "http://"+r.Host {
+			httpError(w, ErrForbidden)
+			return
+		}
+		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
+			httpError(w, ErrForbidden)
+			return
+		}
 	}
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		ip = r.RemoteAddr
-	}
+	ip := rateLimitKey(r.RemoteAddr)
 	now := time.Now()
 	h.mu.Lock()
 	for k, a := range h.attempts {
@@ -276,10 +295,13 @@ func (h *httpHandler) login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a := h.attempts[ip]
-	if a.count >= 5 || len(h.attempts) >= 1024 {
+	if a.count >= 5 {
 		h.mu.Unlock()
 		http.Error(w, "login rate limit", http.StatusTooManyRequests)
 		return
+	}
+	if a.count == 0 && len(h.attempts) >= 1024 {
+		evictOldestAttempt(h.attempts)
 	}
 	a.count++
 	a.until = now.Add(time.Minute)
@@ -359,6 +381,9 @@ func httpError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrRateLimited):
 		status = 429
 		message = ErrRateLimited.Error()
+	case errors.Is(err, sql.ErrNoRows):
+		status = 404
+		message = "not found"
 	case errors.Is(err, ErrIdentityUnavailable):
 		status = 503
 		message = ErrIdentityUnavailable.Error()
@@ -380,4 +405,36 @@ func httpError(w http.ResponseWriter, err error) {
 		body["code"] = "identity_conflict"
 	}
 	json.NewEncoder(w).Encode(body)
+}
+
+func rateLimitKey(remoteAddr string) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
+}
+
+func evictOldestAttempt(m map[string]loginAttempt) {
+	var oldestKey string
+	var oldestUntil time.Time
+	first := true
+	for k, v := range m {
+		if first || v.until.Before(oldestUntil) {
+			oldestKey = k
+			oldestUntil = v.until
+			first = false
+		}
+	}
+	if !first {
+		delete(m, oldestKey)
+	}
 }

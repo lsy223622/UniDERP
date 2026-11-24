@@ -55,32 +55,40 @@ func (s *Store) RunIdentitySync(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		active := make(map[string]bool)
+		type target struct {
+			id   string
+			last int64
+		}
+		var targets []target
 		for rows.Next() {
-			var id string
-			var last int64
-			if err := rows.Scan(&id, &last); err != nil {
+			var item target
+			if err := rows.Scan(&item.id, &item.last); err != nil {
+				rows.Close()
 				return err
 			}
-			active[id] = true
-			state, ok := states[id]
+			targets = append(targets, item)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		active := make(map[string]bool, len(targets))
+		for _, item := range targets {
+			active[item.id] = true
+			state, ok := states[item.id]
 			if !ok {
-				state.next = time.Unix(last, 0).Add(time.Minute)
+				state.next = time.Unix(item.last, 0).Add(time.Minute)
 			}
 			if !state.busy && !s.now().Before(state.next) {
 				select {
-				case jobs <- id:
+				case jobs <- item.id:
 					state.busy = true
 				default:
 				}
 			}
-			states[id] = state
+			states[item.id] = state
 		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		rows.Close()
 		for id, state := range states {
 			if !active[id] && !state.busy {
 				delete(states, id)
@@ -90,11 +98,27 @@ func (s *Store) RunIdentitySync(ctx context.Context) error {
 	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	if err := poll(); err != nil {
-		if ctx.Err() != nil {
-			return nil
+	pollFailures := 0
+	nextPoll := time.Time{}
+	runPoll := func() bool {
+		if !nextPoll.IsZero() && s.now().Before(nextPoll) {
+			return true
 		}
-		return err
+		if err := poll(); err != nil {
+			if ctx.Err() != nil {
+				return false
+			}
+			pollFailures++
+			backoff := min(time.Duration(pollFailures)*time.Second, 30*time.Second)
+			nextPoll = s.now().Add(backoff)
+			return true
+		}
+		pollFailures = 0
+		nextPoll = time.Time{}
+		return true
+	}
+	if !runPoll() {
+		return nil
 	}
 	for {
 		select {
@@ -111,11 +135,8 @@ func (s *Store) RunIdentitySync(ctx context.Context) error {
 			state.next = s.now().Add(identityRetryDelay(state.failures))
 			states[r.id] = state
 		case <-ticker.C:
-			if err := poll(); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
+			if !runPoll() {
+				return nil
 			}
 		}
 	}

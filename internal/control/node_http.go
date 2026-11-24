@@ -1,7 +1,6 @@
 package control
 
 import (
-	"net"
 	"net/http"
 	"time"
 
@@ -9,10 +8,7 @@ import (
 )
 
 func (h *httpHandler) allowNodeAttempt(r *http.Request) bool {
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		ip = r.RemoteAddr
-	}
+	ip := rateLimitKey(r.RemoteAddr)
 	now := time.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -22,10 +18,13 @@ func (h *httpHandler) allowNodeAttempt(r *http.Request) bool {
 		}
 	}
 	a := h.nodeAttempts[ip]
-	if a.count >= 30 || (a.count == 0 && len(h.nodeAttempts) >= 1024) {
+	if a.count >= 30 {
 		return false
 	}
 	if a.count == 0 {
+		if len(h.nodeAttempts) >= 1024 {
+			evictOldestAttempt(h.nodeAttempts)
+		}
 		a.until = now.Add(time.Minute)
 	}
 	a.count++

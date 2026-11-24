@@ -149,7 +149,7 @@ func (s *Store) buildPolicy(ctx context.Context, tx *sql.Tx, id string, now time
 	}
 	conflicts := conflictingKeys(all)
 	if enabled && (state == "registered" || state == "ready" || state == "offline") {
-		rows, err := tx.QueryContext(ctx, `SELECT g.id,g.revision,g.tailnet_id,g.explicit_until,g.last_control_success,t.owner_id,r.group_name,coalesce(r.weight,1),coalesce(r.max_bps,0) FROM grants g JOIN tailnets t ON t.id=g.tailnet_id JOIN users u ON u.id=t.owner_id LEFT JOIN tailnet_rules r ON r.node_id=g.node_id AND r.tailnet_id=g.tailnet_id WHERE g.node_id=? AND g.state='active' AND t.enabled=1 AND u.enabled=1 ORDER BY g.tailnet_id`, id)
+		rows, err := tx.QueryContext(ctx, `SELECT g.id,g.revision,g.tailnet_id,g.explicit_until,g.last_control_success,t.owner_id,r.group_name,coalesce(r.weight,1),coalesce(r.max_bps,0) FROM grants g JOIN tailnets t ON t.id=g.tailnet_id JOIN users u ON u.id=t.owner_id LEFT JOIN tailnet_rules r ON r.node_id=g.node_id AND r.tailnet_id=g.tailnet_id WHERE g.node_id=? AND g.state='active' AND (g.explicit_until=0 OR g.explicit_until>?) AND t.enabled=1 AND u.enabled=1 ORDER BY g.tailnet_id`, id, now.Unix())
 		if err != nil {
 			return cluster.Policy{}, err
 		}
@@ -262,7 +262,7 @@ func (s *Store) NodeHeartbeat(ctx context.Context, token string, report *cluster
 		return cluster.NodeHeartbeat{}, err
 	}
 	if !frozen {
-		if _, err := tx.ExecContext(ctx, "UPDATE grants SET last_control_success=? WHERE node_id=? AND state='active'", now.Unix(), session.NodeID); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE grants SET last_control_success=? WHERE node_id=? AND state='active' AND (explicit_until=0 OR explicit_until>?)", now.Unix(), session.NodeID, now.Unix()); err != nil {
 			return cluster.NodeHeartbeat{}, err
 		}
 	}

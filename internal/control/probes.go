@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"sync"
 	"time"
 
 	"tailscale.com/net/stun"
@@ -26,20 +27,29 @@ type NodeProbes struct {
 
 func (v *domainVerifier) probe(ctx context.Context, domain string, derpPort, stunPort int) NodeProbes {
 	result := NodeProbes{}
-	derpCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	err := v.probeDERP(derpCtx, domain, derpPort)
-	cancel()
-	result.DERP = Probe{State: "failed", ObservedAt: time.Now().UTC()}
-	if err == nil {
-		result.DERP.State = "ok"
-	}
-	stunCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	err = v.probeSTUN(stunCtx, domain, stunPort)
-	cancel()
-	result.STUN = Probe{State: "failed", ObservedAt: time.Now().UTC()}
-	if err == nil {
-		result.STUN.State = "ok"
-	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		derpCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		err := v.probeDERP(derpCtx, domain, derpPort)
+		result.DERP = Probe{State: "failed", ObservedAt: time.Now().UTC()}
+		if err == nil {
+			result.DERP.State = "ok"
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		stunCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		err := v.probeSTUN(stunCtx, domain, stunPort)
+		result.STUN = Probe{State: "failed", ObservedAt: time.Now().UTC()}
+		if err == nil {
+			result.STUN.State = "ok"
+		}
+	}()
+	wg.Wait()
 	return result
 }
 
@@ -71,19 +81,22 @@ func (v *domainVerifier) probeSTUN(ctx context.Context, domain string, port int)
 	if err != nil {
 		return err
 	}
-	for _, ip := range ips {
-		conn, err := v.dial(ctx, "udp", net.JoinHostPort(ip.String(), expectedPort))
+	for i, ip := range ips {
+		attemptCtx, cancel := perIPContext(ctx, len(ips)-i)
+		conn, err := v.dial(attemptCtx, "udp", net.JoinHostPort(ip.String(), expectedPort))
 		if err != nil {
+			cancel()
 			continue
 		}
 		host, remotePort, splitErr := net.SplitHostPort(conn.RemoteAddr().String())
 		remote, parseErr := netip.ParseAddr(host)
 		if splitErr != nil || parseErr != nil || remote.Unmap() != ip.Unmap() || remotePort != expectedPort || !v.allowed(remote) {
+			cancel()
 			conn.Close()
 			return errors.New("STUN target changed")
 		}
-		stop := context.AfterFunc(ctx, func() { conn.Close() })
-		deadline, _ := ctx.Deadline()
+		stop := context.AfterFunc(attemptCtx, func() { conn.Close() })
+		deadline, _ := attemptCtx.Deadline()
 		err = conn.SetDeadline(deadline)
 		id := stun.NewTxID()
 		if err == nil {
@@ -102,6 +115,7 @@ func (v *domainVerifier) probeSTUN(ctx context.Context, domain string, port int)
 			}
 		}
 		stop()
+		cancel()
 		conn.Close()
 		if err == nil {
 			return nil
@@ -111,6 +125,9 @@ func (v *domainVerifier) probeSTUN(ctx context.Context, domain string, port int)
 }
 
 func (s *Store) ProbeNode(ctx context.Context, actor Actor, id string) (NodeProbes, error) {
+	if s.probeDomain == nil || s.nodeRequests == nil {
+		return NodeProbes{}, ErrInvalid
+	}
 	n, err := s.Node(ctx, actor, id)
 	if err != nil {
 		return NodeProbes{}, err
@@ -124,9 +141,9 @@ func (s *Store) ProbeNode(ctx context.Context, actor Actor, id string) (NodeProb
 	default:
 		return NodeProbes{}, ErrRateLimited
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	result := s.probeDomain(ctx, n.Domain, n.DERPPort, n.STUNPort)
+	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	result := s.probeDomain(probeCtx, n.Domain, n.DERPPort, n.STUNPort)
+	cancel()
 	if ctx.Err() != nil {
 		return NodeProbes{}, ctx.Err()
 	}

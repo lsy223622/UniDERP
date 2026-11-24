@@ -177,7 +177,7 @@ func (s *Store) createUser(ctx context.Context, actor Actor, username, password,
 	}
 	a := Actor{ID: randomToken(), Username: username, Role: role, Enabled: true}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO users(id,username,role,enabled,password_hash) VALUES(?,?,?,1,?)", a.ID, a.Username, a.Role, hash); err != nil {
-		return Actor{}, err
+		return Actor{}, conflictError(err)
 	}
 	if initial {
 		if _, err := tx.ExecContext(ctx, "UPDATE settings SET value=? WHERE key='builtin_owner_id' AND value='' AND EXISTS(SELECT 1 FROM settings WHERE key='instance_mode' AND value='standalone')", a.ID); err != nil {

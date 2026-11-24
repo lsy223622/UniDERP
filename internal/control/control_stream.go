@@ -140,20 +140,6 @@ func (h *httpHandler) controlStream(w http.ResponseWriter, r *http.Request) {
 		httpError(w, err)
 		return
 	}
-	stream := &nodeControlStream{changed: make(chan struct{}, 1), done: make(chan struct{}), response: controller}
-	s.policyMu.Lock()
-	if previous := s.policyStreams[session.NodeID]; previous != nil {
-		previous.stop()
-	}
-	s.policyStreams[session.NodeID] = stream
-	s.policyMu.Unlock()
-	defer func() {
-		s.policyMu.Lock()
-		if s.policyStreams[session.NodeID] == stream {
-			delete(s.policyStreams, session.NodeID)
-		}
-		s.policyMu.Unlock()
-	}()
 	p, err := s.currentPolicy(r.Context(), session.NodeID)
 	if err != nil {
 		httpError(w, err)
@@ -168,6 +154,20 @@ func (h *httpHandler) controlStream(w http.ResponseWriter, r *http.Request) {
 		httpError(w, ErrUnauthorized)
 		return
 	}
+	stream := &nodeControlStream{changed: make(chan struct{}, 1), done: make(chan struct{}), response: controller}
+	s.policyMu.Lock()
+	if previous := s.policyStreams[session.NodeID]; previous != nil {
+		previous.stop()
+	}
+	s.policyStreams[session.NodeID] = stream
+	s.policyMu.Unlock()
+	defer func() {
+		s.policyMu.Lock()
+		if s.policyStreams[session.NodeID] == stream {
+			delete(s.policyStreams, session.NodeID)
+		}
+		s.policyMu.Unlock()
+	}()
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("X-Accel-Buffering", "no")
 	write := func(message cluster.ControlMessage) bool {
@@ -303,7 +303,7 @@ func (s *Store) AcknowledgePolicy(ctx context.Context, token string, ack cluster
 			return err
 		}
 		usable := false
-		if ack.Usable && ack.Revision == desired {
+		if ack.Usable {
 			for _, g := range p.Grants {
 				for _, k := range g.Keys {
 					if s.now().Before(cluster.EffectiveUntil(g, k)) {
@@ -311,17 +311,29 @@ func (s *Store) AcknowledgePolicy(ctx context.Context, token string, ack cluster
 						break
 					}
 				}
+				if usable {
+					break
+				}
 			}
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE node_policies SET applied_revision=?,derper_usable=? WHERE node_id=?", ack.Revision, usable, session.NodeID); err != nil {
-			return err
-		}
-		state := "registered"
-		if usable {
-			state = "ready"
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE nodes SET state=?,last_error='' WHERE id=?", state, session.NodeID); err != nil {
-			return err
+		if ack.Revision == desired || usable {
+			if _, err := tx.ExecContext(ctx, "UPDATE node_policies SET applied_revision=?,derper_usable=? WHERE node_id=?", ack.Revision, usable, session.NodeID); err != nil {
+				return err
+			}
+			state := "registered"
+			if usable {
+				state = "ready"
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE nodes SET state=?,last_error='' WHERE id=?", state, session.NodeID); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, "UPDATE node_policies SET applied_revision=? WHERE node_id=?", ack.Revision, session.NodeID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE nodes SET last_error='' WHERE id=?", session.NodeID); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE events SET resolved_at=? WHERE resource_type='node' AND resource_id=? AND kind='policy_apply_failed' AND resolved_at=0", s.now().Unix(), session.NodeID); err != nil {
 			return err
@@ -329,6 +341,9 @@ func (s *Store) AcknowledgePolicy(ctx context.Context, token string, ack cluster
 	case "nack":
 		if ack.Revision <= applied || ack.Revision < received {
 			return ErrConflict
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE node_policies SET derper_usable=0 WHERE node_id=?", session.NodeID); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE nodes SET state='registered',last_error=? WHERE id=?", "policy application failed: "+ack.Error, session.NodeID); err != nil {
 			return err

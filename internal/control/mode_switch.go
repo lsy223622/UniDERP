@@ -204,16 +204,7 @@ func (s *Store) ModeSwitch(ctx context.Context, actor Actor) (ModeSwitchStatus, 
 	if err != nil {
 		return status, err
 	}
-	changed := false
-	if status.Stage == "revoking" {
-		for i := range status.Nodes {
-			node := &status.Nodes[i]
-			if node.State != "applied" && node.State != "expired" && node.ExpiryKnown && (node.EffectiveUntil.IsZero() || !s.now().Before(node.EffectiveUntil)) {
-				node.State, node.Error = "expired", ""
-				changed = true
-			}
-		}
-	}
+	changed := expireModeNodes(&status, s.now())
 	if changed {
 		status.Revision++
 		if err := writeModeSwitch(ctx, tx, status, true); err != nil {
@@ -221,6 +212,21 @@ func (s *Store) ModeSwitch(ctx context.Context, actor Actor) (ModeSwitchStatus, 
 		}
 	}
 	return status, tx.Commit()
+}
+
+func expireModeNodes(status *ModeSwitchStatus, now time.Time) bool {
+	if status.Stage != "revoking" {
+		return false
+	}
+	changed := false
+	for i := range status.Nodes {
+		node := &status.Nodes[i]
+		if node.State != "applied" && node.State != "expired" && node.ExpiryKnown && (node.EffectiveUntil.IsZero() || !now.Before(node.EffectiveUntil)) {
+			node.State, node.Error = "expired", ""
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (s *Store) CancelModeSwitch(ctx context.Context, actor Actor, id string, expected uint64) error {
@@ -272,6 +278,7 @@ func (s *Store) FinishModeSwitch(ctx context.Context, actor Actor, id string) er
 	if status.Stage != "revoking" {
 		return ErrConflict
 	}
+	expireModeNodes(&status, s.now())
 	for _, node := range status.Nodes {
 		if node.State != "applied" && node.State != "expired" {
 			return ErrConflict
