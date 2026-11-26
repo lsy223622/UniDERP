@@ -1,6 +1,9 @@
 .git
 .codex
 .agents
+.github
+.superpowers
+docs
 plans
 data
 *.log

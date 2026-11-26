@@ -67,3 +67,48 @@ func TestRejectsPatchNotApplied(t *testing.T) {
 		t.Fatal("accepted unpatched source")
 	}
 }
+
+func TestReleaseManifestMatchesRepoPins(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := os.ReadFile(filepath.Join(root, "release-manifest.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestText := string(manifest)
+	patchDigest, err := os.ReadFile(filepath.Join(root, "patches", "tailscale", "uniderp.sha256"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	goMod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dockerfile, err := os.ReadFile(filepath.Join(root, "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"version: " + upstreamVersion,
+		"commit: " + upstreamCommit,
+		"sha256: " + strings.TrimSpace(string(patchDigest)),
+	} {
+		if !strings.Contains(manifestText, want) {
+			t.Fatalf("release-manifest.yaml missing %q", want)
+		}
+	}
+	if !strings.Contains(string(goMod), "tailscale.com "+upstreamVersion) {
+		t.Fatalf("go.mod missing tailscale.com %s", upstreamVersion)
+	}
+	for _, line := range strings.Split(manifestText, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "digest: sha256:") {
+			digest := strings.TrimPrefix(line, "digest: ")
+			if !strings.Contains(string(dockerfile), digest) {
+				t.Fatalf("Dockerfile missing manifest image digest %s", digest)
+			}
+		}
+	}
+}

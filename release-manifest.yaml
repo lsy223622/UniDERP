@@ -12,10 +12,10 @@ upstream:
 
 images:
   - name: build
-    platform: linux/amd64
+    platform: linux/amd64,linux/arm64
     reference: golang:1.27.3
-    digest: sha256:f20d83a83e18dbd2a4714b8ffd4b30b287b6243962dd75608e86abcc63ba4efc
+    digest: sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e
   - name: runtime
-    platform: linux/amd64
+    platform: linux/amd64,linux/arm64
     reference: gcr.io/distroless/static-debian12:nonroot
     digest: sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab

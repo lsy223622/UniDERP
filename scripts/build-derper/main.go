@@ -130,10 +130,18 @@ func build() error {
 		return errors.New("UniDERP patch digest mismatch")
 	}
 	var work string
+	prepared := false
 	if *prepare != "" {
 		work, err = filepath.Abs(*prepare)
 		if err == nil {
 			err = os.Mkdir(work, 0700)
+		}
+		if err == nil {
+			defer func() {
+				if !prepared {
+					_ = os.RemoveAll(work)
+				}
+			}()
 		}
 	} else {
 		work, err = os.MkdirTemp("", "uniderp-derper-")
@@ -179,10 +187,17 @@ func build() error {
 		cmd.Dir, cmd.Stdout, cmd.Stderr = work, os.Stdout, os.Stderr
 		return cmd.Run()
 	}
-	if err := run("git", "apply", "--check", filepath.Join(patchDir, "uniderp.patch")); err != nil {
+	applyPatch := func(args ...string) error {
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Stdout, cmd.Stderr = work, os.Stdout, os.Stderr
+		cmd.Stdin = bytes.NewReader(patch)
+		cmd.Env = append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(work))
+		return cmd.Run()
+	}
+	if err := applyPatch("apply", "--check", "-"); err != nil {
 		return err
 	}
-	if err := run("git", "apply", filepath.Join(patchDir, "uniderp.patch")); err != nil {
+	if err := applyPatch("apply", "-"); err != nil {
 		return err
 	}
 	if err := verifyApplied(work); err != nil {
@@ -203,6 +218,7 @@ func build() error {
 		return err
 	}
 	if *prepare != "" {
+		prepared = true
 		fmt.Println(work)
 		return nil
 	}
@@ -216,7 +232,7 @@ func build() error {
 		return err
 	}
 	version := strings.TrimPrefix(upstreamVersion, "v")
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-X tailscale.com/version.longStamp="+version+" -X tailscale.com/version.shortStamp="+version, "-o", output, "./cmd/derper")
+	cmd := exec.Command("go", "build", "-buildvcs=false", "-trimpath", "-ldflags", "-X tailscale.com/version.longStamp="+version+" -X tailscale.com/version.shortStamp="+version, "-o", output, "./cmd/derper")
 	cmd.Dir, cmd.Stdout, cmd.Stderr = work, os.Stdout, os.Stderr
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+*goos, "GOARCH="+*goarch)
 	return cmd.Run()

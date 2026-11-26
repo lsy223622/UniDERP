@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/lsy223622/UniDERP?label=release)](https://github.com/lsy223622/UniDERP/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/lsy223622/UniDERP/ci.yml?branch=main&label=CI)](https://github.com/lsy223622/UniDERP/actions/workflows/ci.yml)
 [![Go](https://img.shields.io/badge/Go-1.27.3-00ADD8?logo=go&logoColor=white)](go.mod)
-[![Docker](https://img.shields.io/badge/Docker-linux%2Famd64-2496ED?logo=docker&logoColor=white)](Dockerfile)
+[![Docker](https://img.shields.io/badge/Docker-linux%2Famd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](Dockerfile)
 [![License: GPL v3](https://img.shields.io/github/license/lsy223622/UniDERP)](LICENSE)
 
 [English](README.md) · **简体中文**
@@ -335,6 +335,6 @@ docker build --build-arg UNIDERP_VERSION=v2-local \
 
 ## 平台支持与开源协议
 
-- **容器镜像：** 目前发布于 `ghcr.io/lsy223622/uniderp`（仅 `linux/amd64`）。稳定版 tag（`vX.Y.Z`）会同步更新 `:latest`，预发布 tag（如 `v2.0.0-rc.3`）不会更新 `:latest`；生产环境建议固定使用镜像 digest。
-- **其他平台：** CI 包含 `windows/amd64` 编译检查，目前暂不提供 Windows 发行压缩包或 `linux/arm64` 镜像。
+- **容器镜像：** 发布于 `ghcr.io/lsy223622/uniderp`（支持 `linux/amd64` 与 `linux/arm64` 多架构）。稳定版 tag（`vX.Y.Z`）会同步更新 `:latest`，预发布 tag（如 `v2.0.0-rc.3`）不会更新 `:latest`；生产环境建议固定使用镜像 digest。
+- **其他平台：** CI 包含 `windows/amd64` 编译检查，目前暂不提供 Windows 发行压缩包。
 - **许可与文档：** [GNU GPL v3](LICENSE) · [安全说明](SECURITY.md) · [第三方声明](THIRD_PARTY_NOTICES.md) · [更新日志](CHANGELOG.md)

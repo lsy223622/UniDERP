@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/lsy223622/UniDERP?label=release)](https://github.com/lsy223622/UniDERP/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/lsy223622/UniDERP/ci.yml?branch=main&label=CI)](https://github.com/lsy223622/UniDERP/actions/workflows/ci.yml)
 [![Go](https://img.shields.io/badge/Go-1.27.3-00ADD8?logo=go&logoColor=white)](go.mod)
-[![Docker](https://img.shields.io/badge/Docker-linux%2Famd64-2496ED?logo=docker&logoColor=white)](Dockerfile)
+[![Docker](https://img.shields.io/badge/Docker-linux%2Famd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](Dockerfile)
 [![License: GPL v3](https://img.shields.io/github/license/lsy223622/UniDERP)](LICENSE)
 
 **English** · [简体中文](README.zh-CN.md)
@@ -335,6 +335,6 @@ docker build --build-arg UNIDERP_VERSION=v2-local \
 
 ## Platform Support & License
 
-- **Containers:** Official images are published for `linux/amd64` at `ghcr.io/lsy223622/uniderp`. Stable tags (`vX.Y.Z`) update `:latest`; prerelease tags (e.g., `v2.0.0-rc.3`) do not. Pin by image digest for immutable production deployments.
-- **Other Architectures / OS:** Windows (`windows/amd64`) binaries are compiled in CI, but no Windows release archive or `linux/arm64` image is currently published.
+- **Containers:** Official multi-arch images are published for `linux/amd64` and `linux/arm64` at `ghcr.io/lsy223622/uniderp`. Stable tags (`vX.Y.Z`) update `:latest`; prerelease tags (e.g., `v2.0.0-rc.3`) do not. Pin by image digest for immutable production deployments.
+- **Other Architectures / OS:** Windows (`windows/amd64`) binaries are compiled in CI, but no Windows release archive is currently published.
 - **License:** [GNU GPL v3](LICENSE) · [Security Policy](SECURITY.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) · [Changelog](CHANGELOG.md)
