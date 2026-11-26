@@ -1,6 +1,8 @@
+diff --git a/cmd/derper/derper.go b/cmd/derper/derper.go
+index bae4d9f..e4ac0c6 100644
 --- a/cmd/derper/derper.go
 +++ b/cmd/derper/derper.go
-@@ -190,6 +190,11 @@
+@@ -190,6 +190,11 @@ func main() {
  	serveTLS := tsweb.IsProd443(*addr) || *certMode == "manual"
  
  	s := derpserver.New(cfg.PrivateKey, log.Printf)
@@ -12,7 +14,7 @@
  	s.SetVerifyClient(*verifyClients)
  	s.SetTailscaledSocketPath(*socket)
  	s.SetVerifyClientURL(*verifyClientURL)
-@@ -261,6 +266,9 @@
+@@ -261,6 +266,9 @@ func main() {
  	}
  
  	mux := http.NewServeMux()
@@ -22,6 +24,9 @@
  	if *runDERP {
  		derpHandler := derpserver.Handler(s)
  		derpHandler = derpserver.AddWebSocketSupport(s, derpHandler)
+diff --git a/cmd/derper/uniderp.go b/cmd/derper/uniderp.go
+new file mode 100644
+index 0000000..168edb4
 --- /dev/null
 +++ b/cmd/derper/uniderp.go
 @@ -0,0 +1,34 @@
@@ -59,6 +64,9 @@
 +	}
 +	return nil
 +}
+diff --git a/cmd/derper/uniderp_policy.go b/cmd/derper/uniderp_policy.go
+new file mode 100644
+index 0000000..4b9c5e2
 --- /dev/null
 +++ b/cmd/derper/uniderp_policy.go
 @@ -0,0 +1,196 @@
@@ -258,6 +266,9 @@
 +		})
 +	}, nil
 +}
+diff --git a/cmd/derper/uniderp_policy_test.go b/cmd/derper/uniderp_policy_test.go
+new file mode 100644
+index 0000000..2b36e52
 --- /dev/null
 +++ b/cmd/derper/uniderp_policy_test.go
 @@ -0,0 +1,131 @@
@@ -392,6 +403,9 @@
 +		s.Close()
 +	}
 +}
+diff --git a/cmd/derper/uniderp_relay_test.go b/cmd/derper/uniderp_relay_test.go
+new file mode 100644
+index 0000000..e94faf2
 --- /dev/null
 +++ b/cmd/derper/uniderp_relay_test.go
 @@ -0,0 +1,117 @@
@@ -512,6 +526,9 @@
 +		server.Close()
 +	}
 +}
+diff --git a/cmd/derper/uniderp_test.go b/cmd/derper/uniderp_test.go
+new file mode 100644
+index 0000000..5f701e1
 --- /dev/null
 +++ b/cmd/derper/uniderp_test.go
 @@ -0,0 +1,58 @@
@@ -573,9 +590,11 @@
 +		}
 +	}
 +}
+diff --git a/derp/derpserver/derpserver.go b/derp/derpserver/derpserver.go
+index d0e2f6d..afb60f3 100644
 --- a/derp/derpserver/derpserver.go
 +++ b/derp/derpserver/derpserver.go
-@@ -126,6 +126,15 @@
+@@ -126,6 +126,15 @@ func getPerClientSendQueueDepth() int {
  
  // Server is a DERP server.
  type Server struct {
@@ -591,7 +610,7 @@
  	// WriteTimeout, if non-zero, specifies how long to wait
  	// before failing when writing to a client.
  	WriteTimeout time.Duration
-@@ -393,6 +402,7 @@
+@@ -393,6 +402,7 @@ func New(privateKey key.NodePrivate, logf logger.Logf) *Server {
  		clock:               tstime.StdClock{},
  		tcpWriteTimeout:     DefaultTCPWiteTimeout,
  	}
@@ -599,7 +618,7 @@
  	s.initMetacert()
  	s.packetsRecvDisco = s.packetsRecvByKind.Get(string(packetKindDisco))
  	s.packetsRecvOther = s.packetsRecvByKind.Get(string(packetKindOther))
-@@ -473,6 +483,11 @@
+@@ -473,6 +483,11 @@ func genDroppedCounters() {
  //
  // It must be called before serving begins.
  func (s *Server) SetMeshKey(v string) error {
@@ -611,7 +630,7 @@
  	k, err := key.ParseDERPMesh(v)
  	if err != nil {
  		return err
-@@ -608,9 +623,18 @@
+@@ -608,10 +623,19 @@ func (s *Server) Close() error {
  	s.mu.Lock()
  	wasClosed := s.closed
  	s.closed = true
@@ -621,16 +640,17 @@
  	s.mu.Unlock()
  	if wasClosed {
  		return nil
-+	}
+ 	}
 +	if scheduler := s.uniderpRX.Swap(nil); scheduler != nil {
 +		scheduler.close()
 +	}
 +	if scheduler := s.uniderpTX.Swap(nil); scheduler != nil {
 +		scheduler.close()
- 	}
++	}
  
  	var closedChs []chan struct{}
-@@ -761,10 +785,13 @@
+ 
+@@ -761,10 +785,13 @@ func (s *Server) ModifyTLSConfigToAddMetaCert(c *tls.Config) {
  // placed in a non-active state where we read from them (primarily to
  // observe EOFs/timeouts) but won't send them frames on the assumption
  // that they're dead.
@@ -645,7 +665,7 @@
  	c.setRateLimit(s.rateConfig.PerClientRateLimitBytesPerSec, s.rateConfig.PerClientRateBurstBytes)
  
  	cs, ok := s.clients.Load(c.key)
-@@ -814,6 +841,7 @@
+@@ -814,6 +841,7 @@ func (s *Server) registerClient(c *sclient) {
  		s.curClientsNotIdeal.Add(1)
  	}
  	s.broadcastPeerStateChangeLocked(c.key, c.remoteIPPort, c.presentFlags(), true)
@@ -653,7 +673,7 @@
  }
  
  // broadcastPeerStateChangeLocked enqueues a message to all watchers
-@@ -1028,6 +1056,12 @@
+@@ -1028,6 +1056,12 @@ func (s *Server) accept(ctx context.Context, nc derp.Conn, brw *bufio.ReadWriter
  	if err := s.verifyClient(ctx, clientKey, clientInfo, remoteIPPort.Addr()); err != nil {
  		return fmt.Errorf("client %v rejected: %v", clientKey, err)
  	}
@@ -666,7 +686,7 @@
  
  	// At this point we trust the client so we don't time out.
  	nc.SetDeadline(time.Time{})
-@@ -1036,6 +1070,9 @@
+@@ -1036,6 +1070,9 @@ func (s *Server) accept(ctx context.Context, nc derp.Conn, brw *bufio.ReadWriter
  	defer cancel()
  
  	c := &sclient{
@@ -676,7 +696,7 @@
  		connNum:        connNum,
  		s:              s,
  		key:            clientKey,
-@@ -1071,7 +1108,9 @@
+@@ -1071,7 +1108,9 @@ func (s *Server) accept(ctx context.Context, nc derp.Conn, brw *bufio.ReadWriter
  		f(clientKey, c.info)
  	}
  
@@ -687,7 +707,7 @@
  	defer s.unregisterClient(c)
  
  	err = s.sendServerInfo(c.bw, clientKey)
-@@ -1130,6 +1169,17 @@
+@@ -1130,6 +1169,17 @@ func (c *sclient) run(ctx context.Context) error {
  			}
  			return fmt.Errorf("client %s: readFrameHeader: %w", c.key.ShortString(), err)
  		}
@@ -705,7 +725,7 @@
  		// Rate-limit by DERP frame length (fl), which excludes TLS protocol and
  		// DERP frame length field overheads.
  		// Note: meshed clients are exempt from rate limits.
-@@ -1329,6 +1379,7 @@
+@@ -1329,6 +1379,7 @@ func (c *sclient) handleFrameSendPacket(_ derp.FrameType, fl uint32) error {
  	if err != nil {
  		return fmt.Errorf("client %v: recvPacket: %v", c.key, err)
  	}
@@ -713,7 +733,7 @@
  
  	dst, fwd, dstLen := c.lookupDest(dstKey)
  
-@@ -1452,13 +1503,14 @@
+@@ -1452,13 +1503,14 @@ type dropReasonKindLabels struct {
  type dropReason string
  
  const (
@@ -735,7 +755,7 @@
  )
  
  func (s *Server) recordDrop(packetBytes []byte, srcKey, dstKey key.NodePublic, reason dropReason) {
-@@ -1487,7 +1539,20 @@
+@@ -1487,7 +1539,20 @@ func (s *Server) recordDrop(packetBytes []byte, srcKey, dstKey key.NodePublic, r
  
  func (c *sclient) sendPkt(dst *sclient, p pkt) error {
  	s := c.s
@@ -756,7 +776,7 @@
  
  	// Attempt to queue for sending up to 3 times. On each attempt, if
  	// the queue is full, try to drop from queue head to prioritize
-@@ -1506,6 +1571,7 @@
+@@ -1506,6 +1571,7 @@ func (c *sclient) sendPkt(dst *sclient, p pkt) error {
  		}
  		select {
  		case sendQueue <- p:
@@ -764,7 +784,7 @@
  			dst.debugLogf("sendPkt attempt %d enqueued", attempt)
  			return nil
  		default:
-@@ -1513,6 +1579,7 @@
+@@ -1513,6 +1579,7 @@ func (c *sclient) sendPkt(dst *sclient, p pkt) error {
  
  		select {
  		case pkt := <-sendQueue:
@@ -772,7 +792,7 @@
  			s.recordDrop(pkt.bs, c.key, dstKey, dropReasonQueueHead)
  			c.recordQueueTime(pkt.enqueuedAt)
  		default:
-@@ -1579,6 +1646,16 @@
+@@ -1579,6 +1646,16 @@ func (s *Server) isMeshPeer(info *derp.ClientInfo) bool {
  // verifyClient checks whether the client is allowed to connect to the derper,
  // depending on how & whether the server's been configured to verify.
  func (s *Server) verifyClient(ctx context.Context, clientKey key.NodePublic, info *derp.ClientInfo, clientIP netip.Addr) error {
@@ -789,7 +809,7 @@
  	if s.isMeshPeer(info) {
  		// Trusted mesh peer. No need to verify further. In fact, verifying
  		// further wouldn't work: it's not part of the tailnet so tailscaled and
-@@ -1821,6 +1898,9 @@
+@@ -1821,6 +1898,9 @@ func (s *Server) recvForwardPacket(br *bufio.Reader, frameLen uint32) (srcKey, d
  //
  // (The "s" prefix is to more explicitly distinguish it from Client in derp_client.go)
  type sclient struct {
@@ -799,7 +819,7 @@
  	// Static after construction.
  	connNum        int64 // process-wide unique counter, incremented each Accept
  	s              *Server
-@@ -1862,7 +1942,8 @@
+@@ -1862,7 +1942,8 @@ type sclient struct {
  	// DERP servers) and contains records that need to be sent to
  	// the client for them to update their map of who's connected
  	// to this node.
@@ -809,7 +829,7 @@
  
  	// peerGoneLimiter limits how often the server will inform a
  	// client that it's trying to establish a direct connection
-@@ -1908,6 +1989,8 @@
+@@ -1908,6 +1989,8 @@ type peerConnState struct {
  
  // pkt is a request to write a data frame to an sclient.
  type pkt struct {
@@ -818,7 +838,7 @@
  	// enqueuedAt is when a packet was put onto a queue before it was sent,
  	// and is used for reporting metrics on the duration of packets in the queue.
  	enqueuedAt time.Time
-@@ -1985,11 +2068,16 @@
+@@ -1985,11 +2068,16 @@ func (c *sclient) onSendLoopDone() {
  	}
  
  	// Drain the send queue to count dropped packets
@@ -835,7 +855,7 @@
  			c.s.recordDrop(pkt.bs, pkt.src, c.key, dropReasonGoneDisconnected)
  		default:
  			return
-@@ -2026,11 +2114,11 @@
+@@ -2026,11 +2114,11 @@ func (c *sclient) sendLoop(ctx context.Context) error {
  			werr = c.sendMeshUpdates()
  			continue
  		case msg := <-c.sendQueue:
@@ -849,7 +869,7 @@
  			c.recordQueueTime(msg.enqueuedAt)
  			continue
  		case msg := <-c.sendPongCh:
-@@ -2060,10 +2148,10 @@
+@@ -2060,10 +2148,10 @@ func (c *sclient) sendLoop(ctx context.Context) error {
  		case <-c.meshUpdate:
  			werr = c.sendMeshUpdates()
  		case msg := <-c.sendQueue:
@@ -862,7 +882,7 @@
  			c.recordQueueTime(msg.enqueuedAt)
  		case msg := <-c.sendPongCh:
  			werr = c.sendPong(msg)
-@@ -2207,6 +2295,14 @@
+@@ -2207,6 +2295,14 @@ func (c *sclient) sendMeshUpdates() error {
  // returns, do not retain slices.
  // It does not flush its bufio.Writer.
  func (c *sclient) sendPacket(srcKey key.NodePublic, contents []byte) (err error) {
@@ -877,7 +897,7 @@
  	defer func() {
  		// Stats update.
  		if err != nil {
-@@ -2214,6 +2310,7 @@
+@@ -2214,6 +2310,7 @@ func (c *sclient) sendPacket(srcKey key.NodePublic, contents []byte) (err error)
  		} else {
  			c.s.packetsSent.Add(1)
  			c.s.bytesSent.Add(int64(len(contents)))
@@ -885,14 +905,20 @@
  		}
  		c.debugLogf("sendPacket from %s: %v", srcKey.ShortString(), err)
  	}()
+diff --git a/derp/derpserver/testdata/uniderp-policy.json b/derp/derpserver/testdata/uniderp-policy.json
+new file mode 100644
+index 0000000..322a9eb
 --- /dev/null
 +++ b/derp/derpserver/testdata/uniderp-policy.json
 @@ -0,0 +1 @@
 +{"cluster_id":"cluster","node_id":"node","revision":7,"generated_at":"2026-10-03T00:00:00Z","grants":[{"grant_id":"grant","grant_revision":3,"tailnet_id":"tailnet","last_identity_success":"2026-10-03T00:00:00Z","identity_until":"2026-10-03T06:00:00Z","control_until":"2026-10-03T03:00:00Z","explicit_until":"2026-10-03T04:00:00Z","keys":[{"node_public":"nodekey:0101010101010101010101010101010101010101010101010101010101010101","not_after":"2026-10-03T02:00:00Z"},{"node_public":"nodekey:0202020202020202020202020202020202020202020202020202020202020202","not_after":"0001-01-01T00:00:00Z"}]}],"qos":{"budget_bps":100000000,"owner_weight":8,"shared_weight":2,"shared_max_bps":40000000,"tailnets":[{"tailnet_id":"tailnet","group":"owner","weight":2,"max_bps":20000000}]}}
 \ No newline at end of file
+diff --git a/derp/derpserver/uniderp.go b/derp/derpserver/uniderp.go
+new file mode 100644
+index 0000000..0957b81
 --- /dev/null
 +++ b/derp/derpserver/uniderp.go
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,265 @@
 +package derpserver
 +
 +import (
@@ -1027,11 +1053,12 @@
 +}
 +
 +func (s *Server) uniderpClockValidLocked(now time.Time) bool {
-+	if now.Before(s.uniderpObserved.Add(-5 * time.Second)) {
++	wallNow := now.Round(0)
++	if !s.uniderpObserved.IsZero() && wallNow.Before(s.uniderpObserved.Add(-5*time.Second)) {
 +		s.uniderpClockBad = true
 +	}
-+	if now.After(s.uniderpObserved) {
-+		s.uniderpObserved = now
++	if s.uniderpObserved.IsZero() || wallNow.After(s.uniderpObserved) {
++		s.uniderpObserved = wallNow
 +	}
 +	return !s.uniderpClockBad
 +}
@@ -1108,6 +1135,9 @@
 +			delay = d
 +		}
 +	}
++	if delay < time.Millisecond {
++		delay = time.Millisecond
++	}
 +	s.uniderpTimer = s.clock.AfterFunc(delay, func() {
 +		// Test clocks can fire callbacks while holding their own clock mutex.
 +		go func() {
@@ -1154,6 +1184,9 @@
 +	}
 +	return s.uniderpStatusLocked(now)
 +}
+diff --git a/derp/derpserver/uniderp_policy_test.go b/derp/derpserver/uniderp_policy_test.go
+new file mode 100644
+index 0000000..bdcf3e3
 --- /dev/null
 +++ b/derp/derpserver/uniderp_policy_test.go
 @@ -0,0 +1,230 @@
@@ -1387,6 +1420,9 @@
 +		s.Close()
 +	}
 +}
+diff --git a/derp/derpserver/uniderp_protocol.go b/derp/derpserver/uniderp_protocol.go
+new file mode 100644
+index 0000000..7c1d932
 --- /dev/null
 +++ b/derp/derpserver/uniderp_protocol.go
 @@ -0,0 +1,153 @@
@@ -1543,9 +1579,12 @@
 +	}
 +	return nil
 +}
+diff --git a/derp/derpserver/uniderp_qos.go b/derp/derpserver/uniderp_qos.go
+new file mode 100644
+index 0000000..824330c
 --- /dev/null
 +++ b/derp/derpserver/uniderp_qos.go
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,355 @@
 +package derpserver
 +
 +import (
@@ -1584,11 +1623,14 @@
 +		return true
 +	}
 +	if !b.last.IsZero() {
-+		b.tokens += now.Sub(b.last).Seconds() * float64(b.rate)
++		if dt := now.Sub(b.last); dt > 0 {
++			b.tokens += dt.Seconds() * float64(b.rate)
++		}
 +	}
 +	b.last = now
-+	if b.tokens > 65536 {
-+		b.tokens = 65536
++	maxBurst := max(65536.0, float64(b.rate)*0.02)
++	if b.tokens > maxBurst {
++		b.tokens = maxBurst
 +	}
 +	return b.tokens >= float64(n)
 +}
@@ -1716,27 +1758,78 @@
 +	case err := <-r.done:
 +		return err
 +	case <-ctx.Done():
++		s.removeRequest(q, r)
 +		return ctx.Err()
 +	case <-s.stop:
++		s.removeRequest(q, r)
 +		return errors.New("UniDERP scheduler stopped")
 +	}
 +}
 +
++func (s *uniderpScheduler) removeRequest(q *uniderpTailnetQueue, r *uniderpRequest) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	for i, pending := range q.requests {
++		if pending != r {
++			continue
++		}
++		q.queuedBytes -= r.size
++		copy(q.requests[i:], q.requests[i+1:])
++		q.requests[len(q.requests)-1] = nil
++		q.requests = q.requests[:len(q.requests)-1]
++		if len(q.requests) == 0 {
++			q.requests = nil
++		}
++		return
++	}
++}
++
++func (s *uniderpScheduler) hasQueuedLocked() bool {
++	for i := range s.groups {
++		for _, t := range s.groups[i].tailnets {
++			if len(t.requests) > 0 {
++				return true
++			}
++		}
++	}
++	return false
++}
++
 +func (s *uniderpScheduler) run() {
 +	defer close(s.stopped)
-+	tick := time.NewTicker(time.Millisecond)
-+	defer tick.Stop()
++	timer := time.NewTimer(time.Millisecond)
++	if !timer.Stop() {
++		select {
++		case <-timer.C:
++		default:
++		}
++	}
++	defer timer.Stop()
++	armed := false
 +	for {
 +		select {
 +		case <-s.stop:
 +			return
 +		case <-s.wake:
-+		case <-tick.C:
++			if armed && !timer.Stop() {
++				select {
++				case <-timer.C:
++				default:
++				}
++			}
++			armed = false
++		case <-timer.C:
++			armed = false
 +		}
 +		s.mu.Lock()
 +		for s.step(time.Now()) {
 +		}
++		needTimer := s.hasQueuedLocked()
 +		s.mu.Unlock()
++		if needTimer && !armed {
++			timer.Reset(time.Millisecond)
++			armed = true
++		}
 +	}
 +}
 +
@@ -1760,9 +1853,11 @@
 +		}
 +		for len(t.requests) > 0 && t.requests[0].ctx.Err() != nil {
 +			t.queuedBytes -= t.requests[0].size
++			t.requests[0] = nil
 +			t.requests = t.requests[1:]
 +		}
 +		if len(t.requests) == 0 {
++			t.requests = nil
 +			if t.idleSince.IsZero() {
 +				t.idleSince = now
 +			}
@@ -1806,9 +1901,23 @@
 +			g.next = (g.next + 1) % len(g.tailnets)
 +			continue
 +		}
-+		if !g.bucket.available(now, n) || !t.bucket.available(now, n) {
++		if !g.bucket.available(now, n) {
 +			g.next = (g.next + 1) % len(g.tailnets)
 +			s.next = 1 - s.next
++			continue
++		}
++		if !t.bucket.available(now, n) {
++			g.next = (g.next + 1) % len(g.tailnets)
++			hasReadySibling := false
++			for _, q := range g.tailnets {
++				if q != t && len(q.requests) > 0 {
++					hasReadySibling = true
++					break
++				}
++			}
++			if !hasReadySibling {
++				s.next = 1 - s.next
++			}
 +			continue
 +		}
 +		if !s.budget.available(now, n) {
@@ -1821,15 +1930,22 @@
 +		t.deficit -= int64(n)
 +		r := t.requests[0]
 +		t.queuedBytes -= r.size
++		t.requests[0] = nil
 +		t.requests = t.requests[1:]
++		if len(t.requests) == 0 {
++			t.requests = nil
++		}
 +		r.done <- nil
 +		return true
 +	}
 +	return false
 +}
+diff --git a/derp/derpserver/uniderp_qos_deterministic_test.go b/derp/derpserver/uniderp_qos_deterministic_test.go
+new file mode 100644
+index 0000000..384e2cb
 --- /dev/null
 +++ b/derp/derpserver/uniderp_qos_deterministic_test.go
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,225 @@
 +package derpserver
 +
 +import (
@@ -1996,6 +2112,68 @@
 +		})
 +	}
 +}
++
++func TestUniDERPQoSCancelledRequestEvictedFromQueue(t *testing.T) {
++	s := newUniDERPScheduler(1000, 8, 2, 0, []UniDERPTailnetQoS{{TailnetID: "a", Group: "owner", Weight: 1}})
++	defer s.close()
++	s.mu.Lock()
++	q := s.groups[0].tailnets[0]
++	head := &uniderpRequest{ctx: context.Background(), size: 65536, done: make(chan error, 1)}
++	q.requests = append(q.requests, head)
++	q.queuedBytes += head.size
++	s.mu.Unlock()
++
++	ctx, cancel := context.WithCancel(context.Background())
++	errCh := make(chan error, 1)
++	go func() {
++		errCh <- s.wait(ctx, "a", 1200)
++	}()
++
++	deadline := time.Now().Add(2 * time.Second)
++	for time.Now().Before(deadline) {
++		s.mu.Lock()
++		n := len(q.requests)
++		s.mu.Unlock()
++		if n == 2 {
++			break
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++	cancel()
++	if err := <-errCh; err == nil {
++		t.Fatal("expected cancelled wait error")
++	}
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if len(q.requests) != 1 || q.queuedBytes != head.size {
++		t.Fatalf("cancelled request left in queue: len=%d queuedBytes=%d", len(q.requests), q.queuedBytes)
++	}
++}
++
++func TestUniDERPQoSHighRateBucketBurst(t *testing.T) {
++	now := time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC)
++	b := uniderpBucket{rate: 125_000_000, tokens: 0, last: now}
++	if !b.available(now.Add(20*time.Millisecond), 1200) {
++		t.Fatal("expected 1 Gbps bucket to allow refill")
++	}
++	if b.tokens <= 65536 {
++		t.Fatalf("expected scaled burst > 65536 for 1 Gbps rate, got %v", b.tokens)
++	}
++}
++
++func TestUniDERPClockRollbackStripsMonotonic(t *testing.T) {
++	var s Server
++	base := time.Now()
++	if !s.uniderpClockValidLocked(base.Add(10 * time.Second)) {
++		t.Fatal("expected initial clock check to succeed")
++	}
++	if s.uniderpClockValidLocked(base) {
++		t.Fatal("expected wall-clock rollback to be detected")
++	}
++}
+diff --git a/derp/derpserver/uniderp_qos_test.go b/derp/derpserver/uniderp_qos_test.go
+new file mode 100644
+index 0000000..e9af371
 --- /dev/null
 +++ b/derp/derpserver/uniderp_qos_test.go
 @@ -0,0 +1,275 @@
@@ -2274,6 +2452,9 @@
 +	cancel()
 +	wg.Wait()
 +}
+diff --git a/derp/derpserver/uniderp_queue_test.go b/derp/derpserver/uniderp_queue_test.go
+new file mode 100644
+index 0000000..c4b023e
 --- /dev/null
 +++ b/derp/derpserver/uniderp_queue_test.go
 @@ -0,0 +1,163 @@
@@ -2440,6 +2621,9 @@
 +		(<-destinations[16].sendQueue).uniderpRelease()
 +	}
 +}
+diff --git a/derp/derpserver/uniderp_test.go b/derp/derpserver/uniderp_test.go
+new file mode 100644
+index 0000000..121934e
 --- /dev/null
 +++ b/derp/derpserver/uniderp_test.go
 @@ -0,0 +1,113 @@
@@ -2556,6 +2740,9 @@
 +		t.Fatal("forged private key proof accepted")
 +	}
 +}
+diff --git a/derp/derpserver/uniderp_traffic.go b/derp/derpserver/uniderp_traffic.go
+new file mode 100644
+index 0000000..ca275b7
 --- /dev/null
 +++ b/derp/derpserver/uniderp_traffic.go
 @@ -0,0 +1,87 @@
@@ -2646,6 +2833,9 @@
 +	defer p.uniderpRelease()
 +	return c.sendPacket(p.src, p.bs)
 +}
+diff --git a/derp/derpserver/uniderp_traffic_test.go b/derp/derpserver/uniderp_traffic_test.go
+new file mode 100644
+index 0000000..4c5578d
 --- /dev/null
 +++ b/derp/derpserver/uniderp_traffic_test.go
 @@ -0,0 +1,100 @@
