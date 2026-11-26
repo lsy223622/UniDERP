@@ -33,6 +33,12 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		switch r.URL.Path {
+		case "/health/live", "/health/ready", "/health/startup":
+		default:
+			http.NotFound(w, r)
+			return
+		}
 		var snapshot Snapshot
 		if s.Provider != nil {
 			snapshot = s.Provider()
@@ -45,9 +51,6 @@ func (s *Server) Handler() http.Handler {
 			ok = snapshot.Ready
 		case "/health/startup":
 			ok = snapshot.Startup
-		default:
-			http.NotFound(w, r)
-			return
 		}
 		if ok {
 			write(w, http.StatusOK, snapshot)

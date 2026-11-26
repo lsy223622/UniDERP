@@ -15,6 +15,10 @@ type keyFile struct {
 }
 
 func EnsureKey(path string) error {
+	return ensureKey(path, true)
+}
+
+func ensureKey(path string, allowRetry bool) error {
 	if path == "" {
 		return errors.New("derper key path is required")
 	}
@@ -26,6 +30,13 @@ func EnsureKey(path string) error {
 		if err := os.Chmod(dir, 0o700); err != nil {
 			return fmt.Errorf("set derper key directory permissions: %w", err)
 		}
+	}
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return errors.New("derper key path must be a regular file")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect derper key file: %w", err)
 	}
 	if data, err := os.ReadFile(path); err == nil {
 		var stored keyFile
@@ -46,8 +57,8 @@ func EnsureKey(path string) error {
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return EnsureKey(path)
+		if errors.Is(err, os.ErrExist) && allowRetry {
+			return ensureKey(path, false)
 		}
 		return fmt.Errorf("create derper key file: %w", err)
 	}

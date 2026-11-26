@@ -141,6 +141,14 @@ func saveCacheAt(path string, p Policy, now time.Time) error {
 }
 
 func LoadCache(path, clusterID, nodeID string, now time.Time) (Policy, error) {
+	return loadCache(path, clusterID, nodeID, now, true)
+}
+
+func PeekCache(path, clusterID, nodeID string, now time.Time) (Policy, error) {
+	return loadCache(path, clusterID, nodeID, now, false)
+}
+
+func loadCache(path, clusterID, nodeID string, now time.Time, advanceWatermark bool) (Policy, error) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 	if now.IsZero() {
@@ -166,7 +174,7 @@ func LoadCache(path, clusterID, nodeID string, now time.Time) (Policy, error) {
 	if err != nil || p.Revision != m.Revision {
 		return Policy{}, errors.New("invalid cached policy")
 	}
-	if now.After(m.ObservedAt) {
+	if advanceWatermark && now.After(m.ObservedAt) {
 		m.ObservedAt = now
 		b, err := json.Marshal(m)
 		if err != nil {

@@ -63,7 +63,7 @@ func (d *Daemon) Status(ctx context.Context) (control.LocalStatus, error) {
 		status.Joined = status.NodeID != ""
 		status.Control = client.ControlStatus()
 		if status.Joined {
-			if p, err := cluster.LoadCache(policy.Path, status.ClusterID, status.NodeID, time.Now()); err == nil {
+			if p, err := cluster.PeekCache(policy.Path, status.ClusterID, status.NodeID, time.Now()); err == nil {
 				status.PolicyBudgetBPS = p.QoS.BudgetBPS
 				status.QoS = &p.QoS
 			}

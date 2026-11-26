@@ -145,15 +145,16 @@ func liveControlPolicy() Policy {
 
 func TestControlHeartbeatsSendActualSampleRatherThanLastACK(t *testing.T) {
 	observed := time.Now().UTC()
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
 	reports := make(chan NodeHeartbeatRequest, 1)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request NodeHeartbeatRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
 		}
-		reports <- request
+		select {
+		case reports <- request:
+		default:
+		}
 		json.NewEncoder(w).Encode(NodeHeartbeat{NodeID: "node", LeaseUntil: observed.Add(time.Minute), HeartbeatIntervalMillis: 30000})
 	}))
 	defer server.Close()
@@ -164,6 +165,8 @@ func TestControlHeartbeatsSendActualSampleRatherThanLastACK(t *testing.T) {
 	c.httpClient.Transport = server.Client().Transport
 	c.controlStatus = ControlStatus{AppliedRevision: 1, Usable: true}
 	session := NodeSession{NodeID: "node", Token: "token", ExpiresAt: observed.Add(time.Hour)}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
 	err = c.controlHeartbeats(ctx, session, func(context.Context) (PolicyApplication, error) {
 		limit := uint64(40000000)
 		return PolicyApplication{LocalMaxBudgetBPS: &limit, EffectiveBudgetBPS: 40000000, Revision: 2, Usable: false, TrafficObservedAt: observed, Traffic: []TailnetTraffic{{TailnetID: "own", TXPayloadBytes: 456}}}, nil

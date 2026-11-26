@@ -21,8 +21,9 @@ type Handler func(context.Context, Request) Response
 type Server struct {
 	path      string
 	handler   Handler
-	listener  net.Listener
-	stop      chan struct{}
+	listener    net.Listener
+	ownedSocket bool
+	stop        chan struct{}
 	closed    chan struct{}
 	closeOnce sync.Once
 	stopOnce  sync.Once
@@ -72,6 +73,7 @@ func (s *Server) Start() error {
 		return fmt.Errorf("set admin socket permissions: %w", err)
 	}
 	s.listener = listener
+	s.ownedSocket = true
 	s.workersMu.Lock()
 	s.accepting = true
 	s.workersMu.Unlock()
@@ -153,7 +155,7 @@ func (s *Server) Close() error {
 	s.closeOnce.Do(func() {
 		err = s.StopAccepting()
 		s.workers.Wait()
-		if s.path != "" {
+		if s.ownedSocket && s.path != "" {
 			removeErr := os.Remove(s.path)
 			if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) && err == nil {
 				err = removeErr
@@ -239,6 +241,8 @@ func (c Client) Call(ctx context.Context, request Request) (Response, error) {
 		return Response{}, fmt.Errorf("connect to admin socket: %w", err)
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	if err := WriteFrame(conn, request); err != nil {
 		return Response{}, err

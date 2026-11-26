@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
 	"os"
 	"path/filepath"
 	"time"
@@ -20,7 +19,10 @@ func nodeControllerURL(cfg config.Config) string {
 	if cfg.Node.ControllerURL != "" {
 		return cfg.Node.ControllerURL
 	}
-	return "https://" + cfg.Server.Hostname
+	if cfg.Controller != nil && cfg.Controller.Enabled && cfg.Server.Hostname != "" {
+		return "https://" + cfg.Server.Hostname
+	}
+	return ""
 }
 
 func (d *Daemon) prepareNodePolicy(cfg config.NodeConfig) error {
@@ -35,7 +37,7 @@ func (d *Daemon) prepareNodePolicy(cfg config.NodeConfig) error {
 	d.policyClient = policy
 	d.mu.Unlock()
 	if process, ok := d.derper.(*derper.Process); ok {
-		process.Policy = policy
+		process.SetPolicy(policy)
 	}
 	return nil
 }

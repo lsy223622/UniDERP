@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -94,7 +93,7 @@ func (c *EnrollmentClient) RunControl(ctx context.Context, path string, apply fu
 					c.controlStatus.Error = "identity_conflict"
 					c.controlStatus.Usable = false
 					c.mu.Unlock()
-					os.Remove(path)
+					_ = RemoveCache(path)
 					return ErrIdentityConflict
 				}
 				c.mu.Lock()
@@ -121,7 +120,7 @@ func (c *EnrollmentClient) RunControl(ctx context.Context, path string, apply fu
 			c.controlStatus.Error = "identity_conflict"
 			c.controlStatus.Usable = false
 			c.mu.Unlock()
-			os.Remove(path)
+			_ = RemoveCache(path)
 			return ErrIdentityConflict
 		}
 		c.mu.Lock()

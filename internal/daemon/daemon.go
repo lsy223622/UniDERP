@@ -175,8 +175,11 @@ func (d *Daemon) Start(ctx context.Context) error {
 	if err := d.startHealthServer(parsed.Config.Server.Health.Listen); err != nil {
 		return d.abortStart(err)
 	}
+	d.mu.RLock()
+	applyErr := d.applyError
+	d.mu.RUnlock()
 	resumeRelay := !d.modeBusy.Load() || d.modeState.Operation.Phase == "preparing" || d.modeState.Operation.Phase == "revoking"
-	if d.applyError == "" && resumeRelay {
+	if applyErr == "" && resumeRelay {
 		if err := d.syncDerper(ctx); err != nil {
 			d.setApplyError(err)
 		}
@@ -318,10 +321,11 @@ func (d *Daemon) reportFatal(err error) {
 }
 
 func (d *Daemon) startAdminServer(path string) error {
-	d.adminServer = admin.NewServer(path, d.handleRequest)
-	if err := d.adminServer.Start(); err != nil {
+	server := admin.NewServer(path, d.handleRequest)
+	if err := server.Start(); err != nil {
 		return err
 	}
+	d.adminServer = server
 	d.adminListenerStarted = true
 	go func() {
 		if err := d.adminServer.Serve(context.Background()); err != nil {
@@ -332,7 +336,12 @@ func (d *Daemon) startAdminServer(path string) error {
 }
 
 func (d *Daemon) startHealthServer(address string) error {
-	d.healthServer = &http.Server{Handler: health.NewServer(d.healthSnapshot).Handler()}
+	d.healthServer = &http.Server{
+		Handler:           health.NewServer(d.healthSnapshot).Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    1 << 16,
+	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return fmt.Errorf("listen health endpoint on %q: %w", address, err)
@@ -353,23 +362,27 @@ func (d *Daemon) healthSnapshot() health.Snapshot {
 	childOK := d.childOK
 	started := d.started
 	pendingRestart := d.pendingRestart
+	nodeClient := d.nodeClient
+	policyClient := d.policyClient
 	d.mu.RUnlock()
 	if live && started {
 		live = d.adminServer != nil && d.adminServer.Running() && d.controllerListener != nil
 	}
 	var nodeStatus cluster.ControlStatus
-	if d.nodeClient != nil {
-		nodeStatus = d.nodeClient.ControlStatus()
+	if nodeClient != nil {
+		nodeStatus = nodeClient.ControlStatus()
 	}
 	usable := false
 	if childOK && d.derper.Running() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		applied, err := d.policyClient.Status(ctx)
+		applied, err := policyClient.Status(ctx)
 		cancel()
 		usable = applied.Usable
-		nodeStatus.Traffic = applied.Traffic
-		nodeStatus.TrafficObservedAt = applied.TrafficObservedAt
-		nodeStatus.ActiveConnections = applied.ActiveConnections
+		if err == nil {
+			nodeStatus.Traffic = applied.Traffic
+			nodeStatus.TrafficObservedAt = applied.TrafficObservedAt
+			nodeStatus.ActiveConnections = applied.ActiveConnections
+		}
 		if applied.Revision != 0 || err == nil {
 			nodeStatus.AppliedRevision = applied.Revision
 		}
@@ -484,7 +497,7 @@ func (d *Daemon) applyCommittedConfig(ctx context.Context, cfg config.Config, wa
 	d.pendingRestart = pendingRestart
 	d.mu.Unlock()
 	if err := d.syncDerper(ctx); err != nil {
-		d.reportFatal(err)
+		d.setApplyError(err)
 		return err
 	}
 	if pendingRestart {
@@ -526,7 +539,7 @@ func (d *Daemon) restartDerper(ctx context.Context) error {
 	}
 	d.derperMu.Unlock()
 	if err := d.syncDerper(ctx); err != nil {
-		d.reportFatal(err)
+		d.setApplyError(err)
 		return err
 	}
 	return nil

@@ -37,6 +37,12 @@ func NewProcess(binary string, output io.Writer) *Process {
 	return &Process{Binary: binary, Output: output}
 }
 
+func (p *Process) SetPolicy(policy PolicyClient) {
+	p.mu.Lock()
+	p.Policy = policy
+	p.mu.Unlock()
+}
+
 func (p *Process) Start(ctx context.Context, server config.ServerConfig, managementAddress, keyPath string) error {
 	p.mu.Lock()
 	if p.command != nil {
@@ -105,7 +111,9 @@ func (p *Process) WaitReady(ctx context.Context, server config.ServerConfig) err
 	transport := http.DefaultTransport
 	if server.DERP.TLSMode == "passthrough" {
 		scheme = "https"
-		transport = &http.Transport{TLSClientConfig: &tls.Config{ServerName: server.Hostname, InsecureSkipVerify: true}} // child certificate is deployment-owned.
+		custom := &http.Transport{TLSClientConfig: &tls.Config{ServerName: server.Hostname, InsecureSkipVerify: true}} // child certificate is deployment-owned.
+		defer custom.CloseIdleConnections()
+		transport = custom
 	}
 	requestTimeout, readyTimeout := 500*time.Millisecond, 10*time.Second
 	if server.DERP.TLSMode == "passthrough" && server.DERP.CertMode == "letsencrypt" {
@@ -117,11 +125,16 @@ func (p *Process) WaitReady(ctx context.Context, server config.ServerConfig) err
 	defer deadline.Stop()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+	done := p.processDone()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		response, requestErr := client.Get(url)
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if reqErr != nil {
+			return reqErr
+		}
+		response, requestErr := client.Do(req)
 		if requestErr == nil {
 			_, _ = io.Copy(io.Discard, response.Body)
 			_ = response.Body.Close()
@@ -133,7 +146,7 @@ func (p *Process) WaitReady(ctx context.Context, server config.ServerConfig) err
 		case <-ticker.C:
 		case <-deadline.C:
 			return fmt.Errorf("derper did not become ready at %s", url)
-		case <-p.processDone():
+		case <-done:
 			return errors.New("derper exited before becoming ready")
 		case <-ctx.Done():
 			return ctx.Err()
@@ -171,7 +184,9 @@ func (p *Process) Done() <-chan struct{} {
 func (p *Process) ExitError(done <-chan struct{}) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.exitErrs[done]
+	err := p.exitErrs[done]
+	delete(p.exitErrs, done)
+	return err
 }
 
 func (p *Process) Stop(ctx context.Context) error {
@@ -190,7 +205,9 @@ func stopCommand(ctx context.Context, command *exec.Cmd, done <-chan struct{}) e
 		return nil
 	}
 	if command.Process != nil {
-		_ = command.Process.Signal(os.Interrupt)
+		if err := command.Process.Signal(os.Interrupt); err != nil {
+			_ = command.Process.Kill()
+		}
 	}
 	select {
 	case <-done:

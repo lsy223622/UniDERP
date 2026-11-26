@@ -302,9 +302,14 @@ func (d *Daemon) advanceModeSwitch(ctx context.Context) {
 
 func (d *Daemon) modePhase(phase string) error {
 	op := d.modeState.Operation
+	prevPhase, prevStatus := op.Phase, op.Status
 	op.Phase, op.Status.Stage, op.Status.Error = phase, phase, ""
 	op.Status.Revision++
-	return d.writeModeJournal()
+	if err := d.writeModeJournal(); err != nil {
+		op.Phase, op.Status = prevPhase, prevStatus
+		return err
+	}
+	return nil
 }
 
 func (d *Daemon) stepModeSwitch(ctx context.Context) error {

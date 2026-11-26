@@ -64,6 +64,7 @@ type nodeRegistration struct {
 }
 
 type EnrollmentClient struct {
+	opMu          sync.Mutex
 	mu            sync.Mutex
 	privateKey    ed25519.PrivateKey
 	instanceID    string
@@ -161,9 +162,15 @@ func (c *EnrollmentClient) ClearRegistration() (NodeSession, error) {
 	return previous.Session, nil
 }
 
-func (c *EnrollmentClient) Release(ctx context.Context, previous NodeSession) error {
+func (c *EnrollmentClient) controllerURL() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.state.ControllerURL
+}
+
+func (c *EnrollmentClient) Release(ctx context.Context, previous NodeSession) error {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
 	var result struct {
 		OK bool `json:"ok"`
 	}
@@ -171,18 +178,21 @@ func (c *EnrollmentClient) Release(ctx context.Context, previous NodeSession) er
 }
 
 func (c *EnrollmentClient) SetPorts(ctx context.Context, derpPort, stunPort int) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
 	if derpPort < 1 || derpPort > 65535 || stunPort < 1 || stunPort > 65535 {
 		return errors.New("invalid public ports")
 	}
+	c.mu.Lock()
+	token := c.state.Session.Token
+	c.mu.Unlock()
 	var result struct {
 		OK bool `json:"ok"`
 	}
 	return c.post(ctx, "/cluster/v1/node/ports", struct {
 		DERPPort int `json:"derp_port"`
 		STUNPort int `json:"stun_port"`
-	}{derpPort, stunPort}, &result, c.state.Session.Token)
+	}{derpPort, stunPort}, &result, token)
 }
 
 func decodeNodeJSON(b []byte, dst any) error {
@@ -230,7 +240,7 @@ func (c *EnrollmentClient) post(ctx context.Context, path string, body, dst any,
 	if err != nil {
 		return errors.New("invalid node request")
 	}
-	r, err := http.NewRequestWithContext(ctx, "POST", c.state.ControllerURL+path, bytes.NewReader(b))
+	r, err := http.NewRequestWithContext(ctx, "POST", c.controllerURL()+path, bytes.NewReader(b))
 	if err != nil {
 		return errors.New("invalid controller request")
 	}
@@ -240,6 +250,9 @@ func (c *EnrollmentClient) post(ctx context.Context, path string, body, dst any,
 	}
 	response, err := c.httpClient.Do(r)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return errors.New("controller HTTPS request failed")
 	}
 	defer response.Body.Close()
@@ -310,16 +323,22 @@ func (c *EnrollmentClient) PendingEnrollmentCode() string {
 }
 
 func (c *EnrollmentClient) Enroll(ctx context.Context, code string) (NodeSession, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
 	if !validNodeToken(code) {
 		return NodeSession{}, errors.New("invalid enrollment code")
 	}
+	c.mu.Lock()
 	if c.state.Session.NodeID != "" {
+		c.mu.Unlock()
 		return NodeSession{}, errors.New("node is already registered")
 	}
+	c.mu.Unlock()
 	for attempt := 0; attempt < 2; attempt++ {
-		if c.state.Pending == nil || c.state.Pending.Code != code {
+		c.mu.Lock()
+		pending := c.state.Pending
+		c.mu.Unlock()
+		if pending == nil || pending.Code != code {
 			var ch NodeChallenge
 			if err := c.post(ctx, "/cluster/v1/enroll/challenge", struct {
 				Code       string `json:"code"`
@@ -331,28 +350,41 @@ func (c *EnrollmentClient) Enroll(ctx context.Context, code string) (NodeSession
 			if !c.validChallenge(ch, "enroll") {
 				return NodeSession{}, errors.New("invalid enrollment challenge")
 			}
+			req := &EnrollmentRequest{Code: code, Challenge: ch, Signature: ed25519.Sign(c.privateKey, ch.SigningBytes())}
+			c.mu.Lock()
 			previous := c.state.Pending
-			c.state.Pending = &EnrollmentRequest{Code: code, Challenge: ch, Signature: ed25519.Sign(c.privateKey, ch.SigningBytes())}
-			if err := c.saveRegistration(); err != nil {
+			c.state.Pending = req
+			err := c.saveRegistration()
+			if err != nil {
 				c.state.Pending = previous
+				c.mu.Unlock()
 				return NodeSession{}, err
 			}
+			pending = c.state.Pending
+			c.mu.Unlock()
 		}
-		c.responder.SetChallenge(c.state.Pending.Challenge)
+		c.responder.SetChallenge(pending.Challenge)
 		var session NodeSession
-		if err := c.post(ctx, "/cluster/v1/enroll", c.state.Pending, &session, ""); err != nil {
-			if attempt == 0 && errors.Is(err, errEnrollmentProofRejected) && !time.Now().Before(c.state.Pending.Challenge.ExpiresAt) {
+		if err := c.post(ctx, "/cluster/v1/enroll", pending, &session, ""); err != nil {
+			if attempt == 0 && errors.Is(err, errEnrollmentProofRejected) && !time.Now().Before(pending.Challenge.ExpiresAt) {
+				c.mu.Lock()
 				previous := c.state.Pending
 				c.state.Pending = nil
-				if err := c.saveRegistration(); err != nil {
+				err := c.saveRegistration()
+				if err != nil {
 					c.state.Pending = previous
+					c.mu.Unlock()
 					return NodeSession{}, err
 				}
+				c.mu.Unlock()
 				continue
 			}
 			return NodeSession{}, err
 		}
-		if err := c.acceptSession(session, c.state.Pending.Challenge); err != nil {
+		c.mu.Lock()
+		err := c.acceptSession(session, pending.Challenge)
+		c.mu.Unlock()
+		if err != nil {
 			return NodeSession{}, err
 		}
 		return session, nil
@@ -361,20 +393,25 @@ func (c *EnrollmentClient) Enroll(ctx context.Context, code string) (NodeSession
 }
 
 func (c *EnrollmentClient) RenewSession(ctx context.Context) (NodeSession, error) {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.state.Session.NodeID == "" {
+	nodeID := c.state.Session.NodeID
+	clusterID := c.state.Session.ClusterID
+	domain := c.state.Domain
+	c.mu.Unlock()
+	if nodeID == "" {
 		return NodeSession{}, errors.New("node is not registered")
 	}
 	var ch NodeChallenge
 	if err := c.post(ctx, "/cluster/v1/session/challenge", struct {
 		NodeID     string `json:"node_id"`
 		InstanceID string `json:"instance_id"`
-	}{c.state.Session.NodeID, c.instanceID}, &ch, ""); err != nil {
+	}{nodeID, c.instanceID}, &ch, ""); err != nil {
 		return NodeSession{}, err
 	}
-	valid := (c.validChallenge(ch, "session") && ch.Domain == c.state.Domain) || c.validChallenge(ch, "domain_change")
-	if !valid || ch.NodeID != c.state.Session.NodeID || ch.ClusterID != c.state.Session.ClusterID {
+	valid := (c.validChallenge(ch, "session") && ch.Domain == domain) || c.validChallenge(ch, "domain_change")
+	if !valid || ch.NodeID != nodeID || ch.ClusterID != clusterID {
 		return NodeSession{}, errors.New("invalid session challenge")
 	}
 	if ch.Purpose == "domain_change" {
@@ -387,7 +424,10 @@ func (c *EnrollmentClient) RenewSession(ctx context.Context) (NodeSession, error
 	}{ch, ed25519.Sign(c.privateKey, ch.SigningBytes())}, &session, ""); err != nil {
 		return NodeSession{}, err
 	}
-	if err := c.acceptSession(session, ch); err != nil {
+	c.mu.Lock()
+	err := c.acceptSession(session, ch)
+	c.mu.Unlock()
+	if err != nil {
 		return NodeSession{}, err
 	}
 	return session, nil
