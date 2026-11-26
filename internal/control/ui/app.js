@@ -1,7 +1,9 @@
 'use strict';
 initializeLanguage();
 let actor, csrf, serverRole, serverMode, builtinNodeID;
-let pageGeneration=0,detailGeneration=0,currentPage='',refreshTimer;
+let pageGeneration=0,detailGeneration=0,sessionGeneration=0,currentPage='';
+const activeRefreshers=new Set();
+function clearRefreshers(){for(const item of activeRefreshers)clearTimeout(item.timer);activeRefreshers.clear();}
 let resourceScope='mine', userNames=new Map(),visibleNodes=new Map();
 const $ = id => document.getElementById(id);
 function notice(message, error = false) { const n = $('notice'); setText(n,message); n.classList.toggle('error',error); n.hidden = false; clearTimeout(notice.timer); if(!error)notice.timer = setTimeout(() => n.hidden = true,7000); }
@@ -85,14 +87,19 @@ function nextActions({actor,serverRole,local,nodes,tailnets,grants}){
 async function copyText(text){try{await navigator.clipboard.writeText(text);notice(msg("common.copied"));}catch{notice(msg("common.copyFailedSelectTheTextAndCopyItManually"),true);}}
 function limitedRefresh(parent,read){
  const generation=pageGeneration,started=Date.now(),message=el('p',msg("common.checksEvery5SecondsForUpTo2Minutes"),'muted');parent.append(message);
+ const entry={timer:0,resume:()=>{}};activeRefreshers.add(entry);
+ const stop=()=>{clearTimeout(entry.timer);activeRefreshers.delete(entry);};
  const refresh=async()=>{
-  if(generation!==pageGeneration||document.hidden||!parent.isConnected)return;
-  try{const pending=await read();if(generation!==pageGeneration||!parent.isConnected)return;
-   if(!pending){setText(message,msg("common.statusUpdated",time(new Date().toISOString())));return;}
-   if(Date.now()-started>=120000){setText(message,msg("common.automaticChecksFinishedRefreshManuallyForNewStatus"));parent.append(button(msg("common.refreshStatus"),refresh));return;}
-   refreshTimer=setTimeout(refresh,5000);
-  }catch(e){if(e.name==='AbortError'||generation!==pageGeneration||!parent.isConnected)return;setText(message,msg("common.couldNotReadStatusRefreshToTryAgain"));parent.append(button(msg("common.refreshStatus"),refresh));}
- };refreshTimer=setTimeout(refresh,5000);
+  if(generation!==pageGeneration||!parent.isConnected){stop();return;}
+  if(document.hidden){clearTimeout(entry.timer);return;}
+  try{const pending=await read();if(generation!==pageGeneration||!parent.isConnected){stop();return;}
+   if(!pending){stop();setText(message,msg("common.statusUpdated",time(new Date().toISOString())));return;}
+   if(Date.now()-started>=120000){stop();setText(message,msg("common.automaticChecksFinishedRefreshManuallyForNewStatus"));parent.append(button(msg("common.refreshStatus"),refresh));return;}
+   entry.timer=setTimeout(refresh,5000);
+  }catch(e){stop();if(e.name==='AbortError'||generation!==pageGeneration||!parent.isConnected)return;setText(message,msg("common.couldNotReadStatusRefreshToTryAgain"));parent.append(button(msg("common.refreshStatus"),refresh));}
+ };
+ entry.resume=()=>{if(generation!==pageGeneration||!parent.isConnected){stop();return;}clearTimeout(entry.timer);entry.timer=setTimeout(refresh,500);};
+ entry.timer=setTimeout(refresh,5000);
 }
 function field(form,name,label,type='text',required=true,value='') { const l=el('label',label);const input=el('input');input.name=name;input.type=type;input.required=required;input.value=value;if(name==='domain'||name==='hostname'){input.placeholder='derp.example.com';l.append(el('small',msg("nodes.enterAHostnameWithoutASchemePortOrPath"),'muted'));}l.append(input);form.append(l);return input; }
 function select(form,name,label,items) { const l=el('label',label);const input=el('select');input.name=name;for(const [value,text] of items){const o=el('option',text);o.value=value;input.append(o);}l.append(input);form.append(l);return input; }
@@ -238,7 +245,7 @@ async function nodes(){
   page(actor.role==='admin'?msg("nav.nodeManagement"):msg("nav.myNodes"),msg("nodes.manageEnrollmentPublicPortsAccessAndBandwidthRulesPausing"));
   await scopeSelector();
   const allItems=(await api('/nodes')).filter(n=>actor.role!=='admin'||resourceScope==='all'||n.owner_id===actor.id),items=filterNodes(allItems,pageParams()),local=actor.role==='admin'?await api('/local/status'):null;
-  if(local&&!local.joined)$('content').append(button(msg("nodes.registerTheBuiltInNode"),async()=>{await api('/local/register','POST',{display_name:local.saved.hostname||'主控内置节点'});await render();},'primary'));
+  if(local&&!local.joined)$('content').append(button(msg("nodes.registerTheBuiltInNode"),async()=>{await api('/local/register','POST',{display_name:local.saved.hostname||String(msg("nodes.builtInNode"))});await render();},'primary'));
   listFilters('node');for(const n of allItems)visibleNodes.set(n.id,{node:n,editable:true});
   const list=card(msg("nodes.derpNodes"));
   const nodeActions=n=>actions(button(msg("common.status"),()=>nodeState(n)),...(n.state!=='pending'?[button(msg("nodes.rules"),()=>qos(n,true))]:[]),...(local?.node_id===n.id?[button(msg("nodes.localManagement"),()=>{location.hash='member';})]:[]),more(button(msg("nodes.publicPorts"),()=>nodePorts(n)),modeDisabled(button(n.state==='pending'?msg("nodes.enrollmentCode"):msg("nodes.reissueEnrollmentCode"),()=>enrollment(n)),n.id!==builtinNodeID),modeDisabled(button(n.enabled?msg("common.pause"):msg("common.enable"),async()=>{await api('/nodes/'+n.id+'/enabled','POST',{enabled:!n.enabled});await render();}),!n.enabled&&n.id!==builtinNodeID&&n.domain!==local?.active.hostname),...(n.state!=='pending'?[button(msg("nodes.hostname"),()=>changeDomain(n))]:[]),button(msg("nodes.deleteNode"),()=>deleteNode(n),'danger')));
@@ -283,7 +290,7 @@ function showEnrollment(e,node){
  const c=detailCard(msg("nodes.enrollmentDetails",node?.display_name||msg("nodes.node")),'enrollment-'+(node?.id||'new')),address=location.origin;
  c.append(el('p',msg("common.controllerHTTPSAddress")),el('pre',address),el('p',msg("nodes.oneTimeEnrollmentCodeExpires",time(e.expires_at))),el('pre',e.code));
  const steps=el('ol');for(const text of [msg("nodes.signInAsTheMemberNodeSLocalAdministrator"),msg("nodes.openLocalNodeJoinAnExistingCluster"),msg("nodes.pasteTheControllerHTTPSAddressAndEnrollmentCodeReturn")])steps.append(el('li',text));c.append(steps);
- c.append(actions(button(msg("nodes.copyAddress"),()=>copyText(address)),button(msg("nodes.copyEnrollmentCode"),()=>copyText(e.code)),button(msg("nodes.copyEnrollmentDetails"),()=>copyText('主控 HTTPS 地址：'+address+'\n一次性注册码：'+e.code+'\n有效期：'+new Date(e.expires_at).toLocaleString(undefined,{timeZoneName:'short'})))));
+ c.append(actions(button(msg("nodes.copyAddress"),()=>copyText(address)),button(msg("nodes.copyEnrollmentCode"),()=>copyText(e.code)),button(msg("nodes.copyEnrollmentDetails"),()=>copyText(String(msg("common.controllerHTTPSAddress"))+': '+address+'\n'+String(msg("nodes.enrollmentCode"))+': '+e.code+'\n'+new Date(e.expires_at).toLocaleString(language,{timeZoneName:'short'})))));
  const expiry=el('p',undefined,'muted');c.append(expiry);
  if(node)limitedRefresh(c,async()=>{const updated=await api('/nodes/'+node.id);if(!c.isConnected)return false;Object.assign(node,updated);setText(expiry,Date.now()>=new Date(e.expires_at).getTime()?msg("nodes.enrollmentCodeExpiredGenerateANewOne"):msg("nodes.nodeStatus",updated.state==='pending'?msg("nodes.waitingForTheMemberNodeToJoin"):msg("nodes.registeredViewObservations")));if(Date.now()>=new Date(e.expires_at).getTime()){c.append(button(msg("nodes.generateAgain"),()=>enrollment(node)));return false;}return updated.state==='pending';});
 }
@@ -429,12 +436,12 @@ async function qos(n,editable){
  q.tailnets.forEach((r,i)=>{const h=el('h3');h.append(shortIdentity(r.tailnet_id,names.get(r.tailnet_id)));f.append(h);const group=select(f,'group'+i,msg("bandwidth.group"),own.has(r.tailnet_id)?[['owner',msg("bandwidth.ownerGroup")],['shared',msg("bandwidth.sharedGroup")]]:[['shared',msg("bandwidth.sharedGroup")]]);group.value=r.group;const weight=field(f,'weight'+i,msg("bandwidth.tailnetWeight"),'number',true,r.weight);weight.min='1';weight.step='1';const max=field(f,'max'+i,msg("bandwidth.tailnetLimitMbps0ForNoAdditionalLimit"),'number',true,r.max_bps/1000000);max.min='0';max.step='any';});done(f);update();
  if(state.desired_revision!==state.applied_revision)limitedRefresh(c,async()=>{const fresh=await api('/nodes/'+n.id+'/status');if(!c.isConnected)return false;const message=c.querySelector('.application-observation')||el('p',undefined,'application-observation');setText(message,fresh.applied_revision===fresh.desired_revision?msg("bandwidth.nodeReportsRevisionApplied",fresh.applied_revision):msg("bandwidth.waitingForDistributionApplicationDesiredReceivedApplied",fresh.desired_revision,fresh.received_revision,fresh.applied_revision));c.append(message);return fresh.desired_revision!==fresh.applied_revision;});
 }
-async function account(){page(msg("nav.myAccount"),msg("accounts.changingYourPasswordEndsExistingSessionsSignInAgain"));const f=form(card(msg("accounts.changePassword")),msg("accounts.updatePassword"),async(data,f)=>{const password=data.get('password');f.elements.password.value='';await api('/users/'+actor.id+'/password','POST',{password});await session();});const input=field(f,'password',msg("accounts.newPassword1272Bytes"),'password');input.autocomplete='new-password';done(f);}
+async function account(){page(msg("nav.myAccount"),msg("accounts.changingYourPasswordEndsExistingSessionsSignInAgain"));const f=form(card(msg("accounts.changePassword")),msg("accounts.updatePassword"),async(data,f)=>{const password=data.get('password');f.elements.password.value='';await api('/users/'+actor.id+'/password','POST',{password});notice(msg("common.saved"));await session();});const input=field(f,'password',msg("accounts.newPassword1272Bytes"),'password');input.autocomplete='new-password';done(f);}
 const roleNames={admin:msg("auth.controllerAdministrator"),provider:msg("auth.nodeProvider"),member:msg("auth.member")};
 async function users(){
  page(msg("nav.accountManagement"),msg("accounts.providersManageTheirNodesAndTailnetsMembersManageTheir"));
  const items=await api('/users');
- table(card(msg("accounts.controllerAccounts")),[msg("accounts.username"),msg("common.role"),msg("common.status"),msg("common.actions")],items.map(u=>[u.username,roleNames[u.role],u.enabled?msg("common.enable"):msg("common.pause"),actions(...(u.role==='admin'?[]:[button(msg("accounts.changeRole"),()=>userRole(u))]),more(button(u.enabled?msg("common.pause"):msg("common.enable"),async()=>{await api('/users/'+u.id+'/enabled','POST',{enabled:!u.enabled});await render();}),button(msg("accounts.resetPassword"),()=>password(u))))]));
+ table(card(msg("accounts.controllerAccounts")),[msg("accounts.username"),msg("common.role"),msg("common.status"),msg("common.actions")],items.map(u=>[u.username,roleNames[u.role],u.enabled?msg("common.active"):msg("common.paused"),actions(...(u.role==='admin'?[]:[button(msg("accounts.changeRole"),()=>userRole(u))]),more(...(u.id===actor.id?[]:[button(u.enabled?msg("common.pause"):msg("common.enable"),async()=>{await api('/users/'+u.id+'/enabled','POST',{enabled:!u.enabled});await render();})]),button(msg("accounts.resetPassword"),()=>password(u))))]));
  const f=form(card(msg("accounts.createAccount")),msg("accounts.createAccount"),async(data,f)=>{const body={username:data.get('username'),password:data.get('password'),role:data.get('role')};f.elements.password.value='';await api('/users','POST',body);});
  field(f,'username',msg("accounts.username"));select(f,'role',msg("accounts.accountRole"),[['member',msg("auth.member")],['provider',msg("auth.nodeProvider")]]);field(f,'password',msg("accounts.initialPassword1272Bytes"),'password');done(f);
 }
@@ -442,7 +449,7 @@ async function userRole(u){const c=card(msg("accounts.changeRoleFor",u.username)
 async function password(u){const f=form(card(msg("accounts.resetPasswordFor",u.username)),msg("accounts.resetPassword"),async(data,f)=>{const password=data.get('password');f.elements.password.value='';await api('/users/'+u.id+'/password','POST',{password});});field(f,'password',msg("accounts.newPassword"),'password');done(f);f.scrollIntoView({behavior:'smooth'});}
 async function settings(){
  page(msg("nav.clusterSettings"),msg("settings.identityAndControllerContactHaveSeparateRetentionPeriodsFailed"));const q=await api('/settings/retention');const f=form(card(msg("settings.offlineRetention")),msg("settings.saveRetentionPeriods"),data=>api('/settings/retention','POST',{identity_seconds:Number(data.get('identity')),control_seconds:Number(data.get('control'))}));
- for(const [name,label,value]of [['identity',msg("settings.identityCacheRetentionSeconds"),q.identity_seconds],['control',msg("settings.controllerContactRetentionSeconds"),q.control_seconds]]){const input=field(f,name,label,'number',true,value),hint=el('small',undefined,'muted');input.after(hint);const update=()=>{const seconds=Number(input.value);setText(hint,seconds%86400===0?msg("time.days",seconds/86400):seconds%3600===0?msg("time.hours",seconds/3600):msg("time.secondsHours",seconds,seconds/3600));};input.addEventListener('input',update);update();}done(f);
+ for(const [name,label,value]of [['identity',msg("settings.identityCacheRetentionSeconds"),q.identity_seconds],['control',msg("settings.controllerContactRetentionSeconds"),q.control_seconds]]){const input=field(f,name,label,'number',true,value),hint=el('small',undefined,'muted');input.after(hint);const update=()=>{if(!input.value){setText(hint,'');return;}const seconds=Number(input.value);setText(hint,seconds%86400===0?msg("time.days",seconds/86400):seconds%3600===0?msg("time.hours",seconds/3600):msg("time.secondsHours",seconds,Number((seconds/3600).toFixed(2))));};input.addEventListener('input',update);update();}done(f);
 }
 async function events(){
  page(msg("nav.eventsAndAudit"),msg("events.filtersApplyToTheLatest200VisibleRecordsRecords"));
@@ -559,7 +566,7 @@ async function member(){
  c.append(button(msg("nav.localSettings2"),()=>{location.hash='local';}));
  if(s.qos){const rules=card(msg("settings.controllerBandwidthRules"));ruleSummary(rules,s.qos);table(rules,['Tailnet',msg("bandwidth.group"),msg("settings.weight"),msg("bandwidth.hardLimit")],s.qos.tailnets.map(t=>[shortIdentity(t.tailnet_id),t.group==='owner'?msg("bandwidth.ownerGroup"):msg("bandwidth.sharedGroup"),t.weight,t.max_bps?t.max_bps/1000000+' Mbps':msg("bandwidth.noAdditionalLimit")]));}
  if(s.joined){table(c,[msg("settings.controllerAddress"),msg("settings.clusterID"),msg("settings.nodeID")],[[s.controller_url,s.cluster_id,s.node_id]]);c.append(button(controller?msg("settings.unregisterLocalNode"):msg("settings.leaveCluster"),async()=>{if(!confirm(controller?msg("settings.unregisterThisClosesLocalDERPConnectionsAndClearsDevice",s.active.hostname):msg("settings.leaveThisClosesLocalDERPConnectionsAndClearsDevice",s.active.hostname)))return;const result=await api('/local/leave','POST',{});await render();notice(controller?msg("settings.localNodeUnregistered"):result.released?msg("settings.leftClusterControllerReleasedTheNode"):msg("settings.leftLocallyTheControllerHasNotConfirmedReleaseReissue"));},'danger'));}
- else if(controller)c.append(button(msg("settings.registerLocalNode"),async()=>{await api('/local/register','POST',{display_name:s.saved.hostname||'主控内置节点'});await render();},'primary'));
+ else if(controller)c.append(button(msg("settings.registerLocalNode"),async()=>{await api('/local/register','POST',{display_name:s.saved.hostname||String(msg("nodes.builtInNode"))});await render();},'primary'));
  else {const f=form(card(msg("settings.joinAnExistingCluster")),msg("settings.verifyAndJoin"),async(data,f)=>{const body={controller_url:data.get('controller_url'),enrollment_code:data.get('enrollment_code')};f.elements.enrollment_code.value='';await api('/local/join','POST',body);});field(f,'controller_url',msg("common.controllerHTTPSAddress"),'url',true,s.controller_url);const code=field(f,'enrollment_code',msg("settings.oneTimeEnrollmentCode"),'password');code.autocomplete='off';done(f);}
 }
 
@@ -637,7 +644,7 @@ function positionNavMarker(){
 const views={overview,tailnets,nodes,directory,grants,requests,account,users,settings,events,bootstrap,local:localSettings,member};
 async function render(options={}){
  if(!actor||!canDiscardEdits())return false;
- ++detailGeneration;const generation=++pageGeneration,scrollY=window.scrollY;clearTimeout(refreshTimer);
+ ++detailGeneration;const generation=++pageGeneration,scrollY=window.scrollY;clearRefreshers();
  const address=pageLocation(location.hash,actor.role);let name=address.name,allowed;visibleNodes=new Map();resourceScope=address.params.get('scope')||'mine';
  if(serverRole==='setup')allowed=actor.role==='admin'?['bootstrap','account']:['account'];
  else if(serverRole==='member')allowed=actor.role==='admin'?['overview','member','local','account']:['account'];
@@ -656,18 +663,19 @@ async function render(options={}){
  document.body.classList.remove('nav-open');$('nav-toggle').setAttribute('aria-expanded','false');
  try{await views[name]();if(generation!==pageGeneration)return;if(serverRole==='controller'&&(actor.role==='admin'||actor.role==='provider')){const grants=await api('/grants');const link=document.querySelector('a[href="#requests"]'),count=grants.filter(g=>g.node_owner_id===actor.id&&g.state==='requested').length;setText(link,msg("nav.incomingRequests",count?' · '+count:''));}const selected=address.params.get('node');if(selected&&['nodes','directory'].includes(name)){const entry=visibleNodes.get(selected);if(entry)await openNode(entry.node);else{const c=card(msg("nodes.cannotOpenNode"));c.append(el('p',msg("nodes.thisNodeIsNotVisibleHasBeenDeletedOr"),'muted'),button(msg("nodes.backToList"),()=>updatePageParams({node:null},true)));}}if(generation!==pageGeneration)return;if(options.preserveScroll&&!changed)window.scrollTo(0,scrollY);else window.scrollTo(0,0);if(options.focusResource)document.getElementById(options.focusResource)?.focus();return generation===pageGeneration;}catch(e){if(e.name==='AbortError')return;persistentError($('content'),errorText(e),()=>render());if(e.status===401)await session();}finally{if(generation===pageGeneration)$('content').querySelectorAll('.page-loading').forEach(n=>n.remove());}
 }
-async function session(){try{const result=await api('/session');actor=result.actor;csrf=result.csrf_token;serverRole=result.server_role;serverMode=result.mode;builtinNodeID=result.builtin_node_id;}catch(e){actor=csrf=serverRole=serverMode=builtinNodeID=undefined;}const logged=!!actor;let needsSetup=false;if(!logged){try{needsSetup=(await api('/setup')).required;}catch(e){notice(errorText(e),true);}}document.body.classList.toggle('logged-in',logged);$('setup').hidden=logged||!needsSetup;$('login').hidden=logged||needsSetup;$('workspace').hidden=!logged;$('account').hidden=!logged;if(!logged)$('content').replaceChildren();if(logged){setText($('account-avatar'),actor.username.slice(0,2).toUpperCase());setText($('account-name'),actor.username);setText($('account-role'),actor.role==='admin'&&serverRole!=='controller'?msg("auth.nodeAdministrator"):roleNames[actor.role]);await render();}}
+async function session(){const ticket=++sessionGeneration;let nextActor,nextCSRF,nextRole,nextMode,nextBuiltin;try{const result=await api('/session');nextActor=result.actor;nextCSRF=result.csrf_token;nextRole=result.server_role;nextMode=result.mode;nextBuiltin=result.builtin_node_id;}catch(e){}if(ticket!==sessionGeneration)return;actor=nextActor;csrf=nextCSRF;serverRole=nextRole;serverMode=nextMode;builtinNodeID=nextBuiltin;const logged=!!actor;let needsSetup=false;if(!logged){try{const setup=await api('/setup');if(ticket!==sessionGeneration)return;needsSetup=setup.required;}catch(e){if(ticket!==sessionGeneration)return;notice(errorText(e),true);}}document.body.classList.toggle('logged-in',logged);$('setup').hidden=logged||!needsSetup;$('login').hidden=logged||needsSetup;$('workspace').hidden=!logged;$('account').hidden=!logged;if(!logged)$('content').replaceChildren();if(logged){setText($('account-avatar'),actor.username.slice(0,2).toUpperCase());setText($('account-name'),actor.username);setText($('account-role'),actor.role==='admin'&&serverRole!=='controller'?msg("auth.nodeAdministrator"):roleNames[actor.role]);await render();}}
 $('setup-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;const data=new FormData(f);const body={username:data.get('username'),password:data.get('password')};if(body.password!==data.get('password_confirm')){notice(msg("auth.passwordsDoNotMatch"),true);return;}f.elements.password.value=f.elements.password_confirm.value='';const b=f.querySelector('button');b.disabled=true;try{await api('/setup','POST',body);await session();}catch(err){notice(errorText(err),true);if(err.status===409)await session();}finally{b.disabled=false;}});
 $('login-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;const data=new FormData(f);const body={username:data.get('username'),password:data.get('password')};f.elements.password.value='';const b=f.querySelector('button');b.disabled=true;try{await api('/login','POST',body);resourceScope='mine';userNames=new Map();const address=pageLocation(location.hash,'member');address.params.delete('scope');address.params.delete('node');history.replaceState(null,'','#'+address.name+(address.params.size?'?'+address.params.toString():''));await session();}catch(err){notice(errorText(err),true);}finally{b.disabled=false;}});
-$('logout').addEventListener('click',async()=>{try{await api('/logout','POST',{});++pageGeneration;clearTimeout(refreshTimer);actor=csrf=undefined;$('content').replaceChildren();await session();}catch(e){notice(errorText(e),true);}});
+$('logout').addEventListener('click',async e=>{const b=e.currentTarget;b.disabled=true;try{await api('/logout','POST',{});++pageGeneration;clearRefreshers();actor=csrf=undefined;$('content').replaceChildren();await session();}catch(e){notice(errorText(e),true);}finally{b.disabled=false;}});
 $('nav-toggle').addEventListener('click',()=>{const expanded=document.body.classList.toggle('nav-open');$('nav-toggle').setAttribute('aria-expanded',String(expanded));});
 configureMenu($('account-toggle'),$('account-menu'));
 document.querySelectorAll('[data-theme-choice]').forEach(choice=>choice.addEventListener('click',()=>setTheme(choice.dataset.themeChoice)));
 applyTheme();
 document.addEventListener('click',e=>{if(document.body.classList.contains('nav-open')&&!e.target.closest('#navigation,#nav-toggle')){document.body.classList.remove('nav-open');$('nav-toggle').setAttribute('aria-expanded','false');}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.body.classList.contains('nav-open')){document.body.classList.remove('nav-open');$('nav-toggle').setAttribute('aria-expanded','false');$('nav-toggle').focus();}});
 window.addEventListener('hashchange',e=>{if(!canDiscardEdits()){history.replaceState(null,'',e.oldURL);return;}render();});
 window.addEventListener('beforeunload',e=>{if([...$('content').querySelectorAll('form')].some(f=>f.dirty)){e.preventDefault();e.returnValue='';}});
-document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(refreshTimer);});
+document.addEventListener('visibilitychange',()=>{for(const item of activeRefreshers){if(document.hidden)clearTimeout(item.timer);else item.resume();}});
 window.addEventListener('resize',positionNavMarker);
 document.querySelectorAll('[data-nav-group]').forEach(group=>{group.addEventListener('toggle',positionNavMarker);group.addEventListener('transitionend',positionNavMarker);});
 session();

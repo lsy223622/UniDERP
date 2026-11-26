@@ -95,7 +95,7 @@ var DerpPolicy=(()=>{
    if(policy.omit&&policy.omit.value!==omitDefaultRegions)edits.push({offset:policy.omit.offset,length:policy.omit.length,text:String(omitDefaultRegions)});
    text=apply(text,edits);let current=readPolicy(text);
    if(current.regions)text=append(text,current.regions,additions);
-   else text=append(text,current.derp,[['Regions','{'+additions.map(([key,value])=>JSON.stringify(key)+':'+value).join(',')+'}']]);
+   else text=append(text,current.derp,[['Regions',JSON.stringify(Object.fromEntries(additions.map(([key,value])=>[key,JSON.parse(value)])),null,2)]]);
    current=readPolicy(text);if(!current.omit)text=append(text,current.derp,[['OmitDefaultRegions',String(omitDefaultRegions)]]);
   }
   readPolicy(text);return {text,summary};

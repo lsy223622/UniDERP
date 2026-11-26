@@ -700,7 +700,7 @@ const messagesEn={
   "mode.target": "Target mode",
   "mode.preserve": "Keep the local hostname, ports, TLS configuration, bandwidth ceiling and current administrator account.",
   "mode.revoke": "Revoke grants, requests and enrollment codes for {0} remote {0|node|nodes}. Wait for applied revocation or a proven permission deadline.",
-  "mode.archive": "Archive {0} Tailnets, {1} nodes and {2} grant records. Member mode keeps only the current administrator.",
+  "mode.archive": "Archive {0} {0|Tailnet|Tailnets}, {1} {1|node|nodes} and {2} {2|grant record|grant records}. Member mode keeps only the current administrator.",
   "mode.leave": "Stop the old local permissions, clear cluster membership and attempt to notify the previous controller.",
   "mode.controllerData": "Controller data",
   "mode.fresh": "Create a new cluster (default)",
