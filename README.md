@@ -12,7 +12,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-[Features](#features) · [Architecture](#architecture) · [Quick Start](#quick-start) · [TLS & Proxy](#tls--reverse-proxy) · [Operations](#operations--cli) · [Build](#building-from-source)
+[Preview](#console-preview) · [Features](#features) · [Architecture](#architecture) · [Quick Start](#quick-start) · [TLS & Proxy](#tls--reverse-proxy) · [Operations](#operations--cli) · [Build](#building-from-source)
 
 </div>
 
@@ -21,6 +21,46 @@
 Tailscale's built-in `derper` verification only checks devices inside a single tailnet. If you run your own DERP servers and want to share them with friends or across separate tailnets — without giving up server ownership, merging networks, or patching Tailscale clients — UniDERP bridges that gap.
 
 A single **Controller** syncs device public keys via read-only Tailscale OAuth, manages sharing approvals, and pushes bounded admission & QoS policies over HTTPS to **Member relays** (plus an optional built-in relay on the controller host). Each relay enforces policies locally through a patched `derper`.
+
+## Console Preview
+
+<p align="center">
+  <a href="docs/screenshots/console-overview-en.png">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/console-overview-dark.png">
+      <img src="docs/screenshots/console-overview-en.png" alt="UniDERP Web Console Overview showing 4 ready DERP nodes, 3 connected tailnets, cross-tailnet sharing grants, and built-in node status" width="100%">
+    </picture>
+  </a>
+</p>
+<p align="center">
+  <sub><strong>Cluster Overview</strong> — Live status across member relays, connected tailnets, cross-tailnet grants, and the built-in node (Light &amp; Dark themes).</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/tailnets-derpmap-en.png">
+        <img src="docs/screenshots/tailnets-derpmap-en.png" alt="UniDERP My Tailnets view showing homelab-prod, team-dev, edge-iot, DERP map JSON export, and browser-local policy merger" width="100%">
+      </a>
+      <p align="center"><sub><strong>Tailnets &amp; DERP Map Export</strong> — Read-only OAuth sync, per-tailnet <code>derpMap</code> JSON, and browser-local HuJSON policy merger.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/qos-bandwidth-en.png">
+        <img src="docs/screenshots/qos-bandwidth-en.png" alt="UniDERP Bandwidth Rules view showing 200 Mbps RX/TX budget, 80%/20% owner/shared split bar, and per-tailnet hard limits" width="100%">
+      </a>
+      <p align="center"><sub><strong>Per-Tailnet Bandwidth Scheduling (QoS)</strong> — Independent RX/TX schedulers with owner/shared contention split, idle borrowing, and hard caps.</sub></p>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>More console views (Node runtime telemetry &amp; Chinese UI)</summary>
+
+- [Node runtime telemetry &amp; HTTPS DERP / UDP STUN endpoint checks](docs/screenshots/node-runtime-en.png)
+- [Dark mode overview](docs/screenshots/console-overview-dark.png)
+- [Simplified Chinese console overview](docs/screenshots/console-overview-zh.png)
+
+</details>
 
 ## Features
 
@@ -60,9 +100,10 @@ flowchart LR
 
 ### 1. Start the container
 
-Create a persistent `data` directory owned by UID/GID `10001` and launch the stack with [`docker-compose.example.yaml`](docker-compose.example.yaml):
+Download [`docker-compose.example.yaml`](docker-compose.example.yaml) (or clone the repository), create a persistent `data` directory owned by UID/GID `10001`, and start UniDERP:
 
 ```sh
+curl -fsSLO https://raw.githubusercontent.com/lsy223622/UniDERP/main/docker-compose.example.yaml
 mkdir -p data
 sudo chown -R 10001:10001 data
 sudo chmod 700 data
@@ -107,6 +148,24 @@ location / {
 > [!TIP]
 > Management (`:3378`) is intentionally decoupled from `derper` (`:3377`), so the Web UI stays accessible during initial setup and relay restarts. If your reverse proxy runs in another container, attach both containers to a shared Docker network instead of `127.0.0.1`. STUN uses UDP `3478` directly and should not go through the HTTP proxy.
 
+<details>
+<summary>Caddy reverse proxy example</summary>
+
+```caddy
+derp.example.com {
+    redir /manage /manage/ permanent
+    @control path /manage/* /api/v1/* /cluster/v1/*
+    handle @control {
+        reverse_proxy 127.0.0.1:3378
+    }
+    handle {
+        reverse_proxy 127.0.0.1:3377
+    }
+}
+```
+
+</details>
+
 ### 3. Complete initial setup
 
 Open `https://YOUR-DOMAIN/manage/` in your browser:
@@ -137,6 +196,10 @@ rm -f data/admin-password
    - Expand **Merge into Tailscale configuration**, paste your full JSON/HuJSON Tailscale policy, pick your default/custom DERP options, generate, and copy the merged policy back into the Tailscale Admin Console ([custom DERP docs](https://tailscale.com/docs/reference/derp-servers/custom-derp-servers)).
 
 Everything in the policy merger runs strictly in browser memory — UniDERP never modifies your Tailscale policy automatically.
+
+### 5. Verify from a Tailscale client
+
+Run `tailscale netcheck` on any device in the bound tailnet and confirm your custom `900–999` DERP region reports a round-trip latency and STUN check succeeds.
 
 ## Member Relays & Sharing
 

@@ -12,7 +12,7 @@
 
 [English](README.md) · **简体中文**
 
-[功能特性](#功能特性) · [架构与模式](#架构与模式) · [快速开始](#快速开始) · [TLS 与反向代理](#tls-与反向代理) · [日常运维](#日常运维与-cli) · [源码构建](#从源码构建)
+[界面预览](#界面预览) · [功能特性](#功能特性) · [架构与模式](#架构与模式) · [快速开始](#快速开始) · [TLS 与反向代理](#tls-与反向代理) · [日常运维](#日常运维与-cli) · [源码构建](#从源码构建)
 
 </div>
 
@@ -21,6 +21,43 @@
 官方 `derper` 的节点校验机制一次只能绑定一个 Tailnet。如果你和朋友各自维护着几台自建 DERP 服务器，想把节点池化共享给多个独立的 Tailnet 使用，又不想合并网络、折腾客户端或交出主机控制权，UniDERP 就是为此设计的。
 
 由一台**主控（Controller）**通过只读 OAuth 同步各 Tailnet 的设备公钥、管理共享授权，再通过 HTTPS 控制流把带有效期和 QoS 规则的策略下发给**成员节点（Member）**及本机内置中继。每个节点运行打了补丁的 `derper` 在本地执行准入校验与带宽调度。
+
+## 界面预览
+
+<p align="center">
+  <a href="docs/screenshots/console-overview-zh.png">
+    <img src="docs/screenshots/console-overview-zh.png" alt="UniDERP Web 管理控制台概览：展示 4 台已就绪 DERP 节点、3 个接入 Tailnet、跨账号授权与本机内置节点状态" width="100%">
+  </a>
+</p>
+<p align="center">
+  <sub><strong>集群概览</strong> — 实时呈现成员节点就绪状态、Tailnet 凭据健康度、跨账号使用授权与本机内置中继状态。</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/tailnets-derpmap-zh.png">
+        <img src="docs/screenshots/tailnets-derpmap-zh.png" alt="UniDERP 我的 Tailnet 视图：展示 homelab-prod、team-dev、edge-iot、DERP map JSON 导出与浏览器本地策略合并工具" width="100%">
+      </a>
+      <p align="center"><sub><strong>Tailnet 管理与 DERP map 导出</strong> — 只读 OAuth 同步、按 Tailnet 导出 <code>derpMap</code> 及浏览器本地 HuJSON 策略合并。</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/qos-bandwidth-zh.png">
+        <img src="docs/screenshots/qos-bandwidth-zh.png" alt="UniDERP 按 Tailnet 带宽调度视图：展示 200 Mbps RX/TX 预算、80%/20% 自用与共享组比例条与硬上限" width="100%">
+      </a>
+      <p align="center"><sub><strong>按 Tailnet 公平限速（QoS）</strong> — RX/TX 独立调度器、自用/共享组权重划分、空闲借用与单 Tailnet 硬上限。</sub></p>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>更多界面截图（节点运行观测、深色主题与英文界面）</summary>
+
+- [节点运行状态报告与 HTTPS DERP / UDP STUN 端点探测](docs/screenshots/node-runtime-zh.png)
+- [英文深色主题概览（Dark Mode）](docs/screenshots/console-overview-dark.png)
+- [英文浅色主题概览（Light Mode）](docs/screenshots/console-overview-en.png)
+
+</details>
 
 ## 功能特性
 
@@ -60,9 +97,10 @@ flowchart LR
 
 ### 1. 启动容器
 
-创建属于 UID/GID `10001` 的持久化 `data` 目录，并使用 [`docker-compose.example.yaml`](docker-compose.example.yaml) 启动：
+下载 [`docker-compose.example.yaml`](docker-compose.example.yaml)（或克隆仓库），创建属于 UID/GID `10001` 的持久化 `data` 目录并启动容器：
 
 ```sh
+curl -fsSLO https://raw.githubusercontent.com/lsy223622/UniDERP/main/docker-compose.example.yaml
 mkdir -p data
 sudo chown -R 10001:10001 data
 sudo chmod 700 data
@@ -107,6 +145,24 @@ location / {
 > [!TIP]
 > 管理服务（`:3378`）与中继数据面（`:3377`）刻意拆开监听，这样在尚未完成初始设置或重启 `derper` 期间，管理网页依然可以正常访问。如果你的反向代理运行在另一个容器内，请让它们加入同一个 Docker 私有网络，不要直接写 `127.0.0.1`。STUN 直接走 UDP `3478`，不经过 HTTP 反代。
 
+<details>
+<summary>Caddy 反向代理配置示例</summary>
+
+```caddy
+derp.example.com {
+    redir /manage /manage/ permanent
+    @control path /manage/* /api/v1/* /cluster/v1/*
+    handle @control {
+        reverse_proxy 127.0.0.1:3378
+    }
+    handle {
+        reverse_proxy 127.0.0.1:3377
+    }
+}
+```
+
+</details>
+
 ### 3. 在网页完成初始化设置
 
 浏览器访问 `https://你的域名/manage/`：
@@ -137,6 +193,10 @@ rm -f data/admin-password
    - 展开**合并到 Tailscale 配置**，粘贴你完整的 JSON/HuJSON 策略原文，按需勾选默认/自定义 DERP 选项，生成并复制完整配置后到 Tailscale 管理控制台审阅保存（[自定义 DERP 文档](https://tailscale.com/docs/reference/derp-servers/custom-derp-servers)）。
 
 策略合并全程只在你的浏览器内存中运行，UniDERP 不会、也无权自动修改你在 Tailscale 的配置。
+
+### 5. 在客户端验证连通性
+
+在已绑定 Tailnet 的任意设备上运行 `tailscale netcheck`，确认自定义 `900–999` DERP 区域正常返回延迟且 STUN 探测成功即可。
 
 ## 成员节点与共享流程
 
