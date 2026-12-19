@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"tailscale.com/tailcfg"
 )
 
 func TestNodePublicPortsOwnerAdminAndSharedMap(t *testing.T) {
@@ -46,7 +48,7 @@ func TestNodePublicPortsOwnerAdminAndSharedMap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	endpoint := m.Regions[n.RegionID].Nodes[0]
+	endpoint := m.Regions[tailcfg.DERPRegionID(n.RegionID)].Nodes[0]
 	if endpoint.DERPPort != 3489 || endpoint.STUNPort != 3488 || endpoint.HostName != n.Domain || endpoint.InsecureForTests {
 		t.Fatal("map does not advertise configured public endpoint", endpoint)
 	}

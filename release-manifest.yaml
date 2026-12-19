@@ -3,18 +3,18 @@ project: uniderp
 
 upstream:
   module: tailscale.com
-  version: v1.102.3
-  commit: 53a0d659afa51835dd7a9283873cca44261454f8
+  version: v1.106.7
+  commit: d2641f8fb86254fe12d145ff57e6846603ef0257
   source: https://github.com/tailscale/tailscale
   patch:
     file: patches/tailscale/uniderp.patch
-    sha256: abda6d75a7e9bf20fe71eb2b5d0ab75d7c46a1c9bc8f02b16a1b6e51f1651bc1
+    sha256: a50ab586b27f86a4ff36f175a57cf6034b15d2b91646e14bf3ee1ba86651d0fb
 
 images:
   - name: build
     platform: linux/amd64,linux/arm64
-    reference: golang:1.27.3
-    digest: sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e
+    reference: golang:1.27.4
+    digest: sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5
   - name: runtime
     platform: linux/amd64,linux/arm64
     reference: gcr.io/distroless/static-debian12:nonroot

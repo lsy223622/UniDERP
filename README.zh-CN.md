@@ -6,7 +6,7 @@
 
 [![Release](https://img.shields.io/github/v/release/lsy223622/UniDERP?label=release)](https://github.com/lsy223622/UniDERP/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/lsy223622/UniDERP/ci.yml?branch=main&label=CI)](https://github.com/lsy223622/UniDERP/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/badge/Go-1.27.3-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.27.4-00ADD8?logo=go&logoColor=white)](go.mod)
 [![Docker](https://img.shields.io/badge/Docker-linux%2Famd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](Dockerfile)
 [![License: GPL v3](https://img.shields.io/github/license/lsy223622/UniDERP)](LICENSE)
 
@@ -379,7 +379,7 @@ UniDERP v2 会直接拒绝加载 `version: 1` 配置并报错提示迁移，且�
 
 ## 从源码构建
 
-UniDERP 使用 **Go 1.27.3**，需要同时编译主程序与基于固定版本 `tailscale.com v1.102.3` 打补丁后的 `derper`：
+UniDERP 使用 **Go 1.27.4**，需要同时编译主程序与基于固定版本 `tailscale.com v1.106.7` 打补丁后的 `derper`：
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o uniderp ./cmd/uniderp

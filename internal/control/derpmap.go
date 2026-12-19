@@ -3,7 +3,6 @@ package control
 import (
 	"bytes"
 	"context"
-	"strconv"
 
 	"github.com/lsy223622/UniDERP/v2/internal/cluster"
 	"tailscale.com/tailcfg"
@@ -23,10 +22,11 @@ func (s *Store) BuildDERPMap(ctx context.Context, actor Actor, tailnet string) (
 		return nil, err
 	}
 	defer rows.Close()
-	m := &tailcfg.DERPMap{Regions: make(map[int]*tailcfg.DERPRegion)}
+	m := &tailcfg.DERPMap{Regions: make(map[tailcfg.DERPRegionID]*tailcfg.DERPRegion)}
 	for rows.Next() {
 		var id, domain, name string
-		var region, derpPort, stunPort int
+		var region tailcfg.DERPRegionID
+		var derpPort, stunPort int
 		var body []byte
 		if err := rows.Scan(&id, &domain, &name, &region, &derpPort, &stunPort, &body); err != nil {
 			return nil, err
@@ -53,7 +53,7 @@ func (s *Store) BuildDERPMap(ctx context.Context, actor Actor, tailnet string) (
 		if region < 900 || region > 999 || m.Regions[region] != nil {
 			return nil, ErrConflict
 		}
-		code := "uniderp-" + strconv.Itoa(region)
+		code := "uniderp-" + region.String()
 		m.Regions[region] = &tailcfg.DERPRegion{RegionID: region, RegionCode: code, RegionName: name, Nodes: []*tailcfg.DERPNode{{Name: code + "a", RegionID: region, HostName: domain, DERPPort: derpPort, STUNPort: stunPort}}}
 	}
 	return m, rows.Err()

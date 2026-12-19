@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	upstreamVersion = "v1.102.3"
-	upstreamCommit  = "53a0d659afa51835dd7a9283873cca44261454f8"
-	upstreamSum     = "h1:M1czCAtMuIcg+2Z+FBPbJyAk3ZEQGEFKnvHthtE1c6M="
+	upstreamVersion = "v1.106.7"
+	upstreamCommit  = "d2641f8fb86254fe12d145ff57e6846603ef0257"
+	upstreamSum     = "h1:UFEwT20+pFrRzvfAaotA3GboGB36bYE156nZYHG41iI="
 )
 
 type sourceInfo struct {

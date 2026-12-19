@@ -3,10 +3,10 @@
 UniDERP includes and distributes code from the upstream Tailscale project
 under the BSD 3-Clause License and the accompanying patent grant.
 
-- Dependency: `tailscale.com v1.102.3`
+- Dependency: `tailscale.com v1.106.7`
 - Upstream source: <https://github.com/tailscale/tailscale>
 - Upstream commit recorded for this release line:
-  `53a0d659afa51835dd7a9283873cca44261454f8`
+  `d2641f8fb86254fe12d145ff57e6846603ef0257`
 - License text: [licenses/tailscale/LICENSE](licenses/tailscale/LICENSE)
 - Patent text: [licenses/tailscale/PATENTS](licenses/tailscale/PATENTS)
 

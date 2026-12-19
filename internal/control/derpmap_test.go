@@ -31,8 +31,9 @@ func TestDERPMapContainsOnlyEffectiveConfirmedGrants(t *testing.T) {
 			t.Fatal(err)
 		}
 		if want == 1 {
-			r := decoded.Regions[n.RegionID]
-			if r == nil || len(r.Nodes) != 1 || r.Nodes[0].RegionID != n.RegionID || r.Nodes[0].HostName != n.Domain || r.Nodes[0].DERPPort != 443 || r.Nodes[0].STUNPort != 3478 || r.Nodes[0].InsecureForTests {
+			region := tailcfg.DERPRegionID(n.RegionID)
+			r := decoded.Regions[region]
+			if r == nil || len(r.Nodes) != 1 || r.Nodes[0].RegionID != region || r.Nodes[0].HostName != n.Domain || r.Nodes[0].DERPPort != 443 || r.Nodes[0].STUNPort != 3478 || r.Nodes[0].InsecureForTests {
 				t.Fatal("invalid upstream map", decoded)
 			}
 		}

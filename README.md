@@ -6,7 +6,7 @@
 
 [![Release](https://img.shields.io/github/v/release/lsy223622/UniDERP?label=release)](https://github.com/lsy223622/UniDERP/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/lsy223622/UniDERP/ci.yml?branch=main&label=CI)](https://github.com/lsy223622/UniDERP/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/badge/Go-1.27.3-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.27.4-00ADD8?logo=go&logoColor=white)](go.mod)
 [![Docker](https://img.shields.io/badge/Docker-linux%2Famd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](Dockerfile)
 [![License: GPL v3](https://img.shields.io/github/license/lsy223622/UniDERP)](LICENSE)
 
@@ -382,7 +382,7 @@ UniDERP v2 rejects `version: 1` configurations with a migration error, and v1 `t
 
 ## Building from Source
 
-UniDERP requires **Go 1.27.3** and builds two binaries (`uniderp` and the patched `derper` against pinned `tailscale.com v1.102.3`):
+UniDERP requires **Go 1.27.4** and builds two binaries (`uniderp` and the patched `derper` against pinned `tailscale.com v1.106.7`):
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o uniderp ./cmd/uniderp
