@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.2.3] - 2026-12-20
+
+- Publishes Linux/amd64 and Linux/arm64 images under both
+  `ghcr.io/lsy223622/uniderp:2.2.3` and `ghcr.io/lsy223622/uniderp:latest`.
+- Updates Tailscale to v1.106.7 and Go to 1.27.4. Adapts relay authorization,
+  queue budgets and traffic accounting to the new DERP packet queues.
+- Hardens login origin checks, groups IPv6 login attempts by /64 and
+  restricts node domain verification for NAT64 and special-use addresses.
+- Excludes expired grants from status, QoS and relay policy. Records failed
+  node probes and handles offline nodes during mode switches.
+- Fixes clock rollback detection, QoS scheduling and races in daemon and
+  cluster operations. Improves cleanup when the relay shuts down.
+- Fixes console polling, translations, accessibility and DERP policy formatting.
+
 ## [2.2.2] - 2026-10-26
 
 - Updates the Go toolchain and pinned Docker builder to Go 1.27.3, including
