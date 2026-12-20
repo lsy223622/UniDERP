@@ -60,16 +60,29 @@ func TestLoginCSRFAndIPv6RateLimit(t *testing.T) {
 			t.Fatalf("ipv6 attempt %d: got %d want %d", i, w.Code, want)
 		}
 	}
+}
 
-	// Filling 1024 distinct IPs evicts oldest instead of locking out new IPs globally.
-	for i := 0; i < 1030; i++ {
-		r := httptest.NewRequest("POST", "https://control.example.com/api/v1/login", strings.NewReader(`{"username":"admin","password":"wrong"}`))
-		r.RemoteAddr = "10." + strconv.Itoa(i/256) + "." + strconv.Itoa(i%256) + ".1:1234"
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("eviction attempt %d: got %d want 401", i, w.Code)
-		}
+func TestLoginRateLimitEvictsOldestAttempt(t *testing.T) {
+	s, _, _, _ := accountTestServer(t)
+	h := newHTTPHandler(s)
+	// Seed the full window so bcrypt runtime cannot expire earlier attempts.
+	until := time.Now().Add(time.Minute)
+	for i := range 1024 {
+		ip := "10." + strconv.Itoa(i/256) + "." + strconv.Itoa(i%256) + ".1"
+		h.attempts[ip] = loginAttempt{count: 1, until: until.Add(time.Duration(i) * time.Millisecond)}
+	}
+	r := httptest.NewRequest("POST", "https://control.example.com/api/v1/login", strings.NewReader(`{"username":"admin","password":"wrong"}`))
+	r.RemoteAddr = "10.4.0.1:1234"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("new IP: got %d want 401", w.Code)
+	}
+	if _, ok := h.attempts["10.0.0.1"]; ok {
+		t.Fatal("oldest attempt was not evicted")
+	}
+	if len(h.attempts) != 1024 || h.attempts["10.4.0.1"].count != 1 {
+		t.Fatal("expected new IP in a full rate-limit window")
 	}
 }
 
